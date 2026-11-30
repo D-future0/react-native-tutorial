@@ -44,6 +44,7 @@ export interface User {
   id: string;
   email: string;
   createdAt: string;
+  avatarUrl?: string | null;
 }
 
 export interface AuthResponse {

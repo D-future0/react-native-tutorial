@@ -1,5 +1,8 @@
 
 import * as ImagePicker from 'expo-image-picker';
+import { MAX_PROFILE_IMAGE_SIZE_BYTES } from './image-constants';
+
+export { MAX_PROFILE_IMAGE_SIZE_BYTES } from './image-constants';
 
 export type ImageSource = 'camera' | 'library';
 
@@ -19,8 +22,6 @@ export type ImageSelectionResult =
       reason: 'cancelled' | 'error' | 'invalid-image';
       message?: string;
     };
-
-export const MAX_PROFILE_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
 
 const supportedImageMimeTypes = new Set([
   'image/jpeg',

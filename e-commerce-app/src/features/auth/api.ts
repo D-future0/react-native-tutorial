@@ -30,6 +30,15 @@ export function fetchCurrentUser(
   });
 }
 
+export function deleteProfileImage(
+  accessToken: string,
+): Promise<{ deleted: boolean }> {
+  return apiRequest<{ deleted: boolean }>('/users/me/avatar', {
+    method: 'DELETE',
+    token: accessToken,
+  });
+}
+
 export function refreshSession(refreshToken: string): Promise<AuthResponse> {
   return apiRequest<AuthResponse>('/auth/refresh', {
     method: 'POST',

@@ -17,6 +17,7 @@ export interface PublicUser {
   id: string;
   email: string;
   createdAt: Date;
+  avatarUrl?: string | null;
 }
 
 export interface AuthResult {
@@ -70,13 +71,22 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    return this.createAuthResult(user, undefined, { deviceName });
+    return this.createAuthResult(
+      {
+        id: user.id,
+        email: user.email,
+        createdAt: user.createdAt,
+        avatarUrl: user.avatarUrl,
+      },
+      undefined,
+      { deviceName },
+    );
   }
 
   async getProfile(userId: string): Promise<PublicUser> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, createdAt: true },
+      select: { id: true, email: true, createdAt: true, avatarUrl: true },
     });
 
     if (!user) {
@@ -95,7 +105,12 @@ export class AuthService {
         where: { tokenHash },
         include: {
           user: {
-            select: { id: true, email: true, createdAt: true },
+            select: {
+              id: true,
+              email: true,
+              createdAt: true,
+              avatarUrl: true,
+            },
           },
           session: true,
         },

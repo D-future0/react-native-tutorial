@@ -1,9 +1,11 @@
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,7 +18,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../src/components/Button';
 import ErrorState from '../../src/components/ErrorState';
 import LoadingState from '../../src/components/LoadingState';
-import { fetchCurrentUser, login, register } from '../../src/features/auth/api';
+import {
+  deleteProfileImage,
+  fetchCurrentUser,
+  login,
+  register,
+} from '../../src/features/auth/api';
 import {
   establishSession,
   logoutSession,
@@ -28,15 +35,23 @@ import {
   type ImageSource,
 } from '../../src/features/media/image-picker';
 import { ImagePreview } from '../../src/features/media/image-preview';
+import type { ImagePickerAsset } from 'expo-image-picker';
+import {
+  AvatarUploadCancelledError,
+  AvatarUploadError,
+  uploadProfileImage,
+} from '../../src/features/media/image-upload';
+import { processProfileImage } from '../../src/features/media/image-processor';
 import {
   cancelProfileImage,
-  confirmProfileImage,
   stageProfileImage,
   type ProfileImageState,
 } from '../../src/features/media/profile-image-state';
 import { theme } from '../../src/theme';
 
 type AuthMode = 'login' | 'register';
+type ImageUploadStage = 'idle' | 'processing' | 'uploading';
+type AvatarModal = 'actions' | 'confirm-delete' | 'viewer' | null;
 
 export default function ProfileScreen() {
   const queryClient = useQueryClient();
@@ -55,12 +70,35 @@ export default function ProfileScreen() {
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageSource, setImageSource] = useState<ImageSource | null>(null);
   const [settingsRequired, setSettingsRequired] = useState(false);
+  const [selectedAsset, setSelectedAsset] = useState<ImagePickerAsset | null>(null);
+  const [uploadStage, setUploadStage] = useState<ImageUploadStage>('idle');
+  const [uploadProgress, setUploadProgress] = useState({
+    percentage: 0,
+    bytesSent: 0,
+    totalBytes: 0,
+  });
+  const [retryableUpload, setRetryableUpload] = useState(false);
+  const [avatarModal, setAvatarModal] = useState<AvatarModal>(null);
+  const [deletingAvatar, setDeletingAvatar] = useState(false);
+  const uploadInFlight = useRef(false);
+  const uploadController = useRef<AbortController | null>(null);
 
   const profile = useQuery({
     queryKey: ['auth', 'me'],
     queryFn: ({ signal }) => fetchCurrentUser(accessToken ?? '', signal),
     enabled: Boolean(accessToken),
   });
+  const savedAvatarUri =
+    profileImage.currentUri ?? profile.data?.avatarUrl ?? null;
+  const displayedAvatarUri = profileImage.selectedUri ?? savedAvatarUri;
+  const hasSavedAvatar = Boolean(savedAvatarUri);
+
+  useEffect(
+    () => () => {
+      uploadController.current?.abort();
+    },
+    [],
+  );
 
   async function submitAuth() {
     setFormError(null);
@@ -97,6 +135,7 @@ export default function ProfileScreen() {
 
   async function signOut() {
     setFormError(null);
+    uploadController.current?.abort();
     setBusy(true);
     try {
       await logoutSession();
@@ -107,8 +146,10 @@ export default function ProfileScreen() {
     } finally {
       setAccessToken(null);
       setProfileImage({ currentUri: null, selectedUri: null });
+      setSelectedAsset(null);
       setImageError(null);
       setSettingsRequired(false);
+      setRetryableUpload(false);
       queryClient.removeQueries({ queryKey: ['auth', 'me'] });
       queryClient.removeQueries({ queryKey: ['orders'] });
       setBusy(false);
@@ -122,6 +163,9 @@ export default function ProfileScreen() {
     try {
       const result = await selectImage(source);
       if (result.success) {
+        setSelectedAsset(result.asset);
+        setRetryableUpload(false);
+        setUploadProgress({ percentage: 0, bytesSent: 0, totalBytes: 0 });
         setProfileImage((current) =>
           stageProfileImage(current, result.asset.uri),
         );
@@ -146,12 +190,124 @@ export default function ProfileScreen() {
     }
   }
 
-  function useSelectedImage() {
-    setProfileImage((current) => confirmProfileImage(current));
+  function openAvatar() {
+    setAvatarModal(
+      profileImage.selectedUri || hasSavedAvatar ? 'viewer' : 'actions',
+    );
+  }
+
+  function confirmDeleteAvatar() {
+    setAvatarModal('confirm-delete');
+  }
+
+  async function deleteAvatar() {
+    if (!accessToken || deletingAvatar) {
+      return;
+    }
+
+    setAvatarModal(null);
+    setDeletingAvatar(true);
     setImageError(null);
+    try {
+      await deleteProfileImage(accessToken);
+      setProfileImage({ currentUri: null, selectedUri: null });
+      setSelectedAsset(null);
+      setRetryableUpload(false);
+      if (profile.data) {
+        queryClient.setQueryData(['auth', 'me'], {
+          ...profile.data,
+          avatarUrl: null,
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    } catch (error) {
+      setImageError(
+        error instanceof Error
+          ? error.message
+          : 'Could not delete the profile photo.',
+      );
+    } finally {
+      setDeletingAvatar(false);
+    }
+  }
+
+  async function uploadSelectedImage() {
+    if (!selectedAsset || uploadInFlight.current) {
+      return;
+    }
+
+    uploadInFlight.current = true;
+    const controller = new AbortController();
+    uploadController.current = controller;
+    setImageError(null);
+    setRetryableUpload(false);
+
+    try {
+      setUploadStage('processing');
+      const processedImage = await processProfileImage(
+        selectedAsset.uri,
+        selectedAsset.width,
+        selectedAsset.height,
+      );
+      if (controller.signal.aborted) {
+        throw new AvatarUploadCancelledError();
+      }
+
+      const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
+      if (!apiUrl || !accessToken) {
+        throw new AvatarUploadError(
+          'Sign in and configure the API URL before uploading a profile photo.',
+          null,
+          false,
+        );
+      }
+
+      setUploadStage('uploading');
+      const uploaded = await uploadProfileImage({
+        uri: processedImage.uri,
+        accessToken,
+        apiUrl,
+        signal: controller.signal,
+        onProgress: setUploadProgress,
+      });
+
+      setProfileImage({ currentUri: uploaded.url, selectedUri: null });
+      setSelectedAsset(null);
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+    } catch (error) {
+      if (
+        error instanceof AvatarUploadCancelledError ||
+        controller.signal.aborted
+      ) {
+        setImageError(
+          'Upload cancelled. The server may have received the image already; retrying is safe.',
+        );
+      } else {
+        setImageError(
+          error instanceof Error
+            ? error.message
+            : 'Could not upload the profile photo.',
+        );
+        setRetryableUpload(
+          error instanceof AvatarUploadError && error.retryable,
+        );
+      }
+    } finally {
+      if (uploadController.current === controller) {
+        uploadController.current = null;
+      }
+      uploadInFlight.current = false;
+      setUploadStage('idle');
+    }
+  }
+
+  function cancelUpload() {
+    uploadController.current?.abort();
   }
 
   function cancelImageSelection() {
+    setSelectedAsset(null);
+    setRetryableUpload(false);
     setProfileImage((current) => cancelProfileImage(current));
     setImageError(null);
   }
@@ -219,59 +375,107 @@ export default function ProfileScreen() {
             </View>
           ) : (
             <View style={styles.accountCard}>
-              <ImagePreview
-                uri={profileImage.selectedUri ?? profileImage.currentUri}
-                placeholderText={profile.data?.email.charAt(0).toUpperCase() ?? 'M'}
+              <Pressable
+                accessibilityRole="button"
                 accessibilityLabel={
-                  profileImage.selectedUri
-                    ? 'Selected profile image preview'
-                    : 'Profile image'
+                  hasSavedAvatar
+                    ? 'View profile photo'
+                    : 'Add a profile photo'
                 }
-              />
+                accessibilityHint={
+                  hasSavedAvatar
+                    ? 'Opens a larger view of your profile photo.'
+                    : 'Opens photo options.'
+                }
+                onPress={openAvatar}
+                style={styles.avatarTrigger}
+              >
+                <ImagePreview
+                  uri={displayedAvatarUri}
+                  placeholderText={profile.data?.email.charAt(0).toUpperCase() ?? 'M'}
+                  accessibilityLabel={
+                    profileImage.selectedUri
+                      ? 'Selected profile image preview'
+                      : 'Profile image'
+                  }
+                />
+              </Pressable>
               <Text style={styles.imageHint}>
                 {profileImage.selectedUri
                   ? 'Previewing your selected photo.'
-                  : 'Add a profile photo or keep the placeholder.'}
+                  : hasSavedAvatar
+                    ? 'Tap your photo to view it.'
+                    : 'Tap the avatar to take or choose a photo.'}
               </Text>
-              <View style={styles.imageActions}>
-                <Button
-                  title={
-                    imageSource === 'library'
-                      ? 'Opening gallery…'
-                      : 'Choose from gallery'
-                  }
-                  variant="secondary"
-                  onPress={() => void chooseProfileImage('library')}
-                  disabled={imageSource !== null}
-                  loading={imageSource === 'library'}
-                  style={styles.imageAction}
-                />
-                <Button
-                  title={
-                    imageSource === 'camera'
-                      ? 'Opening camera…'
-                      : 'Take a picture'
-                  }
-                  variant="secondary"
-                  onPress={() => void chooseProfileImage('camera')}
-                  disabled={imageSource !== null}
-                  loading={imageSource === 'camera'}
-                  style={styles.imageAction}
-                />
-              </View>
+              <Button
+                title="Edit photo"
+                variant="secondary"
+                onPress={() => setAvatarModal('actions')}
+                disabled={
+                  imageSource !== null ||
+                  uploadStage !== 'idle' ||
+                  deletingAvatar
+                }
+                loading={deletingAvatar}
+                style={styles.editPhotoButton}
+              />
               {profileImage.selectedUri ? (
                 <View style={styles.imageActions}>
                   <Button
-                    title="Use this photo"
-                    onPress={useSelectedImage}
+                    title={
+                      uploadStage === 'processing'
+                        ? 'Preparing photo…'
+                        : uploadStage === 'uploading'
+                          ? 'Uploading…'
+                          : retryableUpload
+                            ? 'Retry upload'
+                            : 'Upload profile photo'
+                    }
+                    onPress={() => void uploadSelectedImage()}
+                    disabled={uploadStage !== 'idle'}
+                    loading={uploadStage !== 'idle'}
                     style={styles.imageAction}
                   />
                   <Button
-                    title="Cancel selection"
+                    title={
+                      uploadStage === 'idle'
+                        ? 'Cancel selection'
+                        : 'Cancel upload'
+                    }
                     variant="quiet"
-                    onPress={cancelImageSelection}
+                    onPress={
+                      uploadStage === 'idle'
+                        ? cancelImageSelection
+                        : cancelUpload
+                    }
                     style={styles.imageAction}
                   />
+                </View>
+              ) : null}
+              {uploadStage === 'uploading' ? (
+                <View style={styles.uploadProgress}>
+                  <Text
+                    accessibilityLiveRegion="polite"
+                    style={styles.imageHint}
+                  >
+                    Uploading profile photo: {uploadProgress.percentage}%
+                  </Text>
+                  <View
+                    accessibilityRole="progressbar"
+                    accessibilityValue={{
+                      min: 0,
+                      max: 100,
+                      now: uploadProgress.percentage,
+                    }}
+                    style={styles.progressTrack}
+                  >
+                    <View
+                      style={[
+                        styles.progressFill,
+                        { width: `${uploadProgress.percentage}%` },
+                      ]}
+                    />
+                  </View>
                 </View>
               ) : null}
               {settingsRequired ? (
@@ -283,7 +487,7 @@ export default function ProfileScreen() {
                 />
               ) : null}
               <Text style={styles.imageDisclosure}>
-                Profile photos are preview-only and are not saved or uploaded yet.
+                Your profile photo is saved to your account when the upload succeeds.
               </Text>
               {imageError ? (
                 <Text accessibilityLiveRegion="polite" style={styles.error}>
@@ -408,6 +612,118 @@ export default function ProfileScreen() {
         <Text style={styles.footerNote}>Thoughtfully chosen. Yours to enjoy.</Text>
         </ScrollView>
       </KeyboardAvoidingView>
+      <Modal
+        visible={avatarModal !== null}
+        transparent={avatarModal !== 'viewer'}
+        animationType={avatarModal === 'viewer' ? 'fade' : 'slide'}
+        onRequestClose={() => setAvatarModal(null)}
+      >
+        {avatarModal === 'viewer' ? (
+          <View style={styles.photoViewer}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close photo"
+              onPress={() => setAvatarModal(null)}
+              style={styles.photoViewerClose}
+            >
+              <Text style={styles.photoViewerCloseText}>Close</Text>
+            </Pressable>
+            {displayedAvatarUri ? (
+              <Image
+                accessibilityLabel="Profile photo"
+                resizeMode="contain"
+                source={{ uri: displayedAvatarUri }}
+                style={styles.photoViewerImage}
+              />
+            ) : null}
+          </View>
+        ) : (
+          <View style={styles.actionSheetOverlay}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close photo options"
+              onPress={() => setAvatarModal(null)}
+              style={styles.actionSheetBackdrop}
+            />
+            <View style={styles.actionSheet}>
+              <View style={styles.actionSheetHandle} />
+              {avatarModal === 'confirm-delete' ? (
+                <>
+                  <Text style={styles.actionSheetTitle}>
+                    Delete profile photo?
+                  </Text>
+                  <Text style={styles.deletePhotoConfirmation}>
+                    This will remove your profile photo from your account.
+                  </Text>
+                  <View style={styles.imageActions}>
+                    <Button
+                      title="Cancel"
+                      variant="secondary"
+                      onPress={() => setAvatarModal(null)}
+                      style={styles.imageAction}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void deleteAvatar()}
+                      style={styles.confirmDeleteButton}
+                    >
+                      <Text style={styles.confirmDeleteText}>Delete photo</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.actionSheetTitle}>
+                    {hasSavedAvatar
+                      ? 'Edit profile photo'
+                      : 'Add a profile photo'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={imageSource !== null}
+                    onPress={() => {
+                      setAvatarModal(null);
+                      void chooseProfileImage('camera');
+                    }}
+                    style={styles.actionSheetOption}
+                  >
+                    <Text style={styles.actionSheetOptionText}>Take photo</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={imageSource !== null}
+                    onPress={() => {
+                      setAvatarModal(null);
+                      void chooseProfileImage('library');
+                    }}
+                    style={styles.actionSheetOption}
+                  >
+                    <Text style={styles.actionSheetOptionText}>
+                      Choose from gallery
+                    </Text>
+                  </Pressable>
+                  {hasSavedAvatar ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={confirmDeleteAvatar}
+                      style={styles.actionSheetOption}
+                    >
+                      <Text style={styles.deletePhotoText}>Delete photo</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setAvatarModal(null)}
+                    style={[styles.actionSheetOption, styles.actionSheetCancel]}
+                  >
+                    <Text style={styles.actionSheetOptionText}>Cancel</Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          </View>
+        )}
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -475,7 +791,9 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.medium,
     backgroundColor: theme.colors.surface,
   },
+  avatarTrigger: { borderRadius: theme.radius.pill },
   imageHint: { marginTop: 10, color: theme.colors.muted, fontSize: 12, textAlign: 'center' },
+  editPhotoButton: { width: 180, marginTop: 12 },
   imageActions: {
     width: '100%',
     marginTop: 12,
@@ -484,6 +802,18 @@ const styles = StyleSheet.create({
   },
   imageAction: { flex: 1, minHeight: 44, paddingHorizontal: 10 },
   settingsButton: { width: '100%', marginTop: 10 },
+  uploadProgress: { width: '100%', marginTop: 8 },
+  progressTrack: {
+    height: 7,
+    overflow: 'hidden',
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.line,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.primary,
+  },
   imageDisclosure: {
     marginTop: 10,
     color: theme.colors.muted,
@@ -491,6 +821,92 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     textAlign: 'center',
   },
+  actionSheetOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.42)',
+  },
+  actionSheetBackdrop: {
+    ...StyleSheet.absoluteFill,
+  },
+  actionSheet: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 32 : 20,
+    borderTopLeftRadius: theme.radius.large,
+    borderTopRightRadius: theme.radius.large,
+    backgroundColor: theme.colors.surface,
+  },
+  actionSheetHandle: {
+    width: 38,
+    height: 4,
+    alignSelf: 'center',
+    marginBottom: 16,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.line,
+  },
+  actionSheetTitle: {
+    marginBottom: 8,
+    color: theme.colors.ink,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  actionSheetOption: {
+    minHeight: 52,
+    justifyContent: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.line,
+  },
+  actionSheetOptionText: {
+    color: theme.colors.ink,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  deletePhotoConfirmation: {
+    marginBottom: 8,
+    color: theme.colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  deletePhotoText: {
+    color: theme.colors.danger,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  confirmDeleteButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.danger,
+  },
+  confirmDeleteText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  actionSheetCancel: {
+    alignItems: 'center',
+    marginTop: 8,
+    borderBottomWidth: 0,
+    borderRadius: theme.radius.medium,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  photoViewer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#000000',
+  },
+  photoViewerClose: {
+    position: 'absolute',
+    zIndex: 1,
+    top: Platform.OS === 'ios' ? 54 : 26,
+    right: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: theme.radius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+  },
+  photoViewerCloseText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  photoViewerImage: { width: '100%', height: '82%' },
   accountEyebrow: { marginTop: 16, color: theme.colors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },
   accountEmail: { marginTop: 5, color: theme.colors.ink, fontSize: 17, fontWeight: '700' },
   accountNote: { marginTop: 7, color: theme.colors.muted, fontSize: 12, textAlign: 'center', lineHeight: 18 },

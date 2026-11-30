@@ -48,6 +48,9 @@ Configure `.env` before starting the server:
   public internet.
 - `CORS_ORIGINS`: comma-separated allowed web app origins. The defaults allow
   Expo Web on localhost and the current development machine's LAN address.
+- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`:
+  backend-only credentials for profile image storage. Never include these in
+  the Expo app configuration.
 
 Apply database migrations and optionally load the sample catalog:
 
@@ -155,8 +158,23 @@ including when it is an already-rotated token. Access tokens remain valid until
 their one-hour expiry. Send the access token as
 `Authorization: Bearer <accessToken>` to access `/auth/me` and the order endpoints.
 
-Product endpoints are public; order endpoints and `/auth/me` require
-authentication.
+### Profile images
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/users/me/avatar` | Upload or replace the signed-in user's profile image |
+| `DELETE` | `/users/me/avatar` | Delete the signed-in user's profile image |
+
+Send an authenticated `multipart/form-data` request with the image in the
+`file` field. The endpoint accepts JPEG files up to 5 MB, checks their JPEG
+signature, stores them in Cloudinary, and returns `url` and `publicId`.
+`GET /auth/me` includes the current `avatarUrl`. Re-uploading identical image
+content reuses its Cloudinary public ID rather than creating duplicate assets.
+Deleting a profile image removes it from Cloudinary and clears the user's avatar
+fields.
+
+Product endpoints are public; order endpoints, `/auth/me`, and profile image
+uploads require authentication.
 
 ## Tests
 

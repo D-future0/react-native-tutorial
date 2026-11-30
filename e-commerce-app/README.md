@@ -37,11 +37,12 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   suggestion. The app does not store or send coordinates, and location
   suggestions should be checked before submitting the server-validated address.
 - View only orders associated with the signed-in account.
-- Choose a profile photo from the gallery or camera and preview or cancel it.
-  The selected image is only held in the current screen session; it is not
-  saved or uploaded. Client-side checks allow JPEG, PNG, WebP, HEIC, and HEIF
-  images up to 5 MB with valid file metadata; a future upload endpoint must
-  repeat validation on the server.
+- Tap the profile avatar to add or view a photo. The Edit photo menu offers the
+  camera, gallery, and deletion of the saved profile photo. JPEG uploads are
+  resized to a 1024-pixel maximum and compressed before upload; progress,
+  cancellation, duplicate prevention, and retry for recoverable failures are
+  supported. Client-side validation is for user experience only; the server
+  also validates uploads.
 - Restore public product and cart-product query data from AsyncStorage for up to
   seven days. Cached details remain visible offline with a stale/offline notice;
   authentication and order queries are not persisted.
