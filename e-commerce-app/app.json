@@ -35,6 +35,14 @@
         {
           "locationWhenInUsePermission": "Allow Shoppi to use your location to suggest a delivery address when you choose."
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Shoppi to select a profile photo from your library.",
+          "cameraPermission": "Allow Shoppi to take a profile photo.",
+          "microphonePermission": false
+        }
       ]
     ]
   }

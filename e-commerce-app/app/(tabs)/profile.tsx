@@ -22,6 +22,11 @@ import {
 } from '../../src/features/auth/session-manager';
 import { useAuthStore } from '../../src/features/auth/store';
 import { loginSchema, registerSchema } from '../../src/features/auth/validation';
+import {
+  selectImage,
+  type ImageSource,
+} from '../../src/features/media/image-picker';
+import { ImagePreview } from '../../src/features/media/image-preview';
 import { theme } from '../../src/theme';
 
 type AuthMode = 'login' | 'register';
@@ -36,6 +41,10 @@ export default function ProfileScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [profileImageUri, setProfileImageUri] = useState<string | null>(null);
+  const [pendingImageUri, setPendingImageUri] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageSource, setImageSource] = useState<ImageSource | null>(null);
 
   const profile = useQuery({
     queryKey: ['auth', 'me'],
@@ -87,10 +96,43 @@ export default function ProfileScreen() {
       );
     } finally {
       setAccessToken(null);
+      setProfileImageUri(null);
+      setPendingImageUri(null);
+      setImageError(null);
       queryClient.removeQueries({ queryKey: ['auth', 'me'] });
       queryClient.removeQueries({ queryKey: ['orders'] });
       setBusy(false);
     }
+  }
+
+  async function chooseProfileImage(source: ImageSource) {
+    setImageError(null);
+    setImageSource(source);
+    try {
+      const result = await selectImage(source);
+      if (result.success) {
+        setPendingImageUri(result.asset.uri);
+      } else if (result.reason !== 'cancelled') {
+        setImageError(result.message ?? 'Unable to select an image. Please try again.');
+      }
+    } catch {
+      setImageError('Unable to select an image. Please try again.');
+    } finally {
+      setImageSource(null);
+    }
+  }
+
+  function useSelectedImage() {
+    if (pendingImageUri) {
+      setProfileImageUri(pendingImageUri);
+      setPendingImageUri(null);
+      setImageError(null);
+    }
+  }
+
+  function cancelImageSelection() {
+    setPendingImageUri(null);
+    setImageError(null);
   }
 
   return (
@@ -156,11 +198,67 @@ export default function ProfileScreen() {
             </View>
           ) : (
             <View style={styles.accountCard}>
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {profile.data?.email.charAt(0).toUpperCase() ?? 'M'}
-                </Text>
+              <ImagePreview
+                uri={pendingImageUri ?? profileImageUri}
+                placeholderText={profile.data?.email.charAt(0).toUpperCase() ?? 'M'}
+                accessibilityLabel={
+                  pendingImageUri ? 'Selected profile image preview' : 'Profile image'
+                }
+              />
+              <Text style={styles.imageHint}>
+                {pendingImageUri
+                  ? 'Previewing your selected photo.'
+                  : 'Add a profile photo or keep the placeholder.'}
+              </Text>
+              <View style={styles.imageActions}>
+                <Button
+                  title={
+                    imageSource === 'library'
+                      ? 'Opening gallery…'
+                      : 'Choose from gallery'
+                  }
+                  variant="secondary"
+                  onPress={() => void chooseProfileImage('library')}
+                  disabled={imageSource !== null}
+                  loading={imageSource === 'library'}
+                  style={styles.imageAction}
+                />
+                <Button
+                  title={
+                    imageSource === 'camera'
+                      ? 'Opening camera…'
+                      : 'Take a picture'
+                  }
+                  variant="secondary"
+                  onPress={() => void chooseProfileImage('camera')}
+                  disabled={imageSource !== null}
+                  loading={imageSource === 'camera'}
+                  style={styles.imageAction}
+                />
               </View>
+              {pendingImageUri ? (
+                <View style={styles.imageActions}>
+                  <Button
+                    title="Use this photo"
+                    onPress={useSelectedImage}
+                    style={styles.imageAction}
+                  />
+                  <Button
+                    title="Cancel selection"
+                    variant="quiet"
+                    onPress={cancelImageSelection}
+                    style={styles.imageAction}
+                  />
+                </View>
+              ) : null}
+              <Text style={styles.imageDisclosure}>
+                Profile photos are preview-only and are not saved or uploaded yet.
+              </Text>
+              {imageError ? (
+                <Text accessibilityLiveRegion="polite" style={styles.error}>
+                  {imageError}
+                </Text>
+              ) : null}
               <Text style={styles.accountEyebrow}>SIGNED IN AS</Text>
               <Text style={styles.accountEmail}>{profile.data?.email}</Text>
               <Text style={styles.accountNote}>
@@ -346,15 +444,21 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.medium,
     backgroundColor: theme.colors.surface,
   },
-  avatar: {
-    width: 58,
-    height: 58,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.surfaceMuted,
-    alignItems: 'center',
-    justifyContent: 'center',
+  imageHint: { marginTop: 10, color: theme.colors.muted, fontSize: 12, textAlign: 'center' },
+  imageActions: {
+    width: '100%',
+    marginTop: 12,
+    flexDirection: 'row',
+    gap: 8,
   },
-  avatarText: { color: theme.colors.primary, fontSize: 22, fontWeight: '800' },
+  imageAction: { flex: 1, minHeight: 44, paddingHorizontal: 10 },
+  imageDisclosure: {
+    marginTop: 10,
+    color: theme.colors.muted,
+    fontSize: 10,
+    lineHeight: 15,
+    textAlign: 'center',
+  },
   accountEyebrow: { marginTop: 16, color: theme.colors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },
   accountEmail: { marginTop: 5, color: theme.colors.ink, fontSize: 17, fontWeight: '700' },
   accountNote: { marginTop: 7, color: theme.colors.muted, fontSize: 12, textAlign: 'center', lineHeight: 18 },

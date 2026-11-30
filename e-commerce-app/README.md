@@ -37,6 +37,9 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   suggestion. The app does not store or send coordinates, and location
   suggestions should be checked before submitting the server-validated address.
 - View only orders associated with the signed-in account.
+- Choose a profile photo from the gallery or camera and preview or cancel it.
+  The selected image is only held in the current screen session; it is not
+  saved or uploaded.
 - Restore public product and cart-product query data from AsyncStorage for up to
   seven days. Cached details remain visible offline with a stale/offline notice;
   authentication and order queries are not persisted.
