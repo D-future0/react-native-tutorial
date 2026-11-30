@@ -39,7 +39,9 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
 - View only orders associated with the signed-in account.
 - Choose a profile photo from the gallery or camera and preview or cancel it.
   The selected image is only held in the current screen session; it is not
-  saved or uploaded.
+  saved or uploaded. Client-side checks allow JPEG, PNG, WebP, HEIC, and HEIF
+  images up to 5 MB with valid file metadata; a future upload endpoint must
+  repeat validation on the server.
 - Restore public product and cart-product query data from AsyncStorage for up to
   seven days. Cached details remain visible offline with a stale/offline notice;
   authentication and order queries are not persisted.

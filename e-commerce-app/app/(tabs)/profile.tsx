@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -27,6 +28,12 @@ import {
   type ImageSource,
 } from '../../src/features/media/image-picker';
 import { ImagePreview } from '../../src/features/media/image-preview';
+import {
+  cancelProfileImage,
+  confirmProfileImage,
+  stageProfileImage,
+  type ProfileImageState,
+} from '../../src/features/media/profile-image-state';
 import { theme } from '../../src/theme';
 
 type AuthMode = 'login' | 'register';
@@ -41,10 +48,13 @@ export default function ProfileScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [profileImageUri, setProfileImageUri] = useState<string | null>(null);
-  const [pendingImageUri, setPendingImageUri] = useState<string | null>(null);
+  const [profileImage, setProfileImage] = useState<ProfileImageState>({
+    currentUri: null,
+    selectedUri: null,
+  });
   const [imageError, setImageError] = useState<string | null>(null);
   const [imageSource, setImageSource] = useState<ImageSource | null>(null);
+  const [settingsRequired, setSettingsRequired] = useState(false);
 
   const profile = useQuery({
     queryKey: ['auth', 'me'],
@@ -96,9 +106,9 @@ export default function ProfileScreen() {
       );
     } finally {
       setAccessToken(null);
-      setProfileImageUri(null);
-      setPendingImageUri(null);
+      setProfileImage({ currentUri: null, selectedUri: null });
       setImageError(null);
+      setSettingsRequired(false);
       queryClient.removeQueries({ queryKey: ['auth', 'me'] });
       queryClient.removeQueries({ queryKey: ['orders'] });
       setBusy(false);
@@ -107,11 +117,17 @@ export default function ProfileScreen() {
 
   async function chooseProfileImage(source: ImageSource) {
     setImageError(null);
+    setSettingsRequired(false);
     setImageSource(source);
     try {
       const result = await selectImage(source);
       if (result.success) {
-        setPendingImageUri(result.asset.uri);
+        setProfileImage((current) =>
+          stageProfileImage(current, result.asset.uri),
+        );
+      } else if (result.reason === 'permission-denied') {
+        setImageError(result.message);
+        setSettingsRequired(!result.canAskAgain);
       } else if (result.reason !== 'cancelled') {
         setImageError(result.message ?? 'Unable to select an image. Please try again.');
       }
@@ -122,16 +138,21 @@ export default function ProfileScreen() {
     }
   }
 
-  function useSelectedImage() {
-    if (pendingImageUri) {
-      setProfileImageUri(pendingImageUri);
-      setPendingImageUri(null);
-      setImageError(null);
+  async function openDeviceSettings() {
+    try {
+      await Linking.openSettings();
+    } catch {
+      setImageError('Could not open Settings. Please update this permission in your device settings.');
     }
   }
 
+  function useSelectedImage() {
+    setProfileImage((current) => confirmProfileImage(current));
+    setImageError(null);
+  }
+
   function cancelImageSelection() {
-    setPendingImageUri(null);
+    setProfileImage((current) => cancelProfileImage(current));
     setImageError(null);
   }
 
@@ -199,14 +220,16 @@ export default function ProfileScreen() {
           ) : (
             <View style={styles.accountCard}>
               <ImagePreview
-                uri={pendingImageUri ?? profileImageUri}
+                uri={profileImage.selectedUri ?? profileImage.currentUri}
                 placeholderText={profile.data?.email.charAt(0).toUpperCase() ?? 'M'}
                 accessibilityLabel={
-                  pendingImageUri ? 'Selected profile image preview' : 'Profile image'
+                  profileImage.selectedUri
+                    ? 'Selected profile image preview'
+                    : 'Profile image'
                 }
               />
               <Text style={styles.imageHint}>
-                {pendingImageUri
+                {profileImage.selectedUri
                   ? 'Previewing your selected photo.'
                   : 'Add a profile photo or keep the placeholder.'}
               </Text>
@@ -236,7 +259,7 @@ export default function ProfileScreen() {
                   style={styles.imageAction}
                 />
               </View>
-              {pendingImageUri ? (
+              {profileImage.selectedUri ? (
                 <View style={styles.imageActions}>
                   <Button
                     title="Use this photo"
@@ -250,6 +273,14 @@ export default function ProfileScreen() {
                     style={styles.imageAction}
                   />
                 </View>
+              ) : null}
+              {settingsRequired ? (
+                <Button
+                  title="Open device Settings"
+                  variant="quiet"
+                  onPress={() => void openDeviceSettings()}
+                  style={styles.settingsButton}
+                />
               ) : null}
               <Text style={styles.imageDisclosure}>
                 Profile photos are preview-only and are not saved or uploaded yet.
@@ -452,6 +483,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   imageAction: { flex: 1, minHeight: 44, paddingHorizontal: 10 },
+  settingsButton: { width: '100%', marginTop: 10 },
   imageDisclosure: {
     marginTop: 10,
     color: theme.colors.muted,
