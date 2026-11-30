@@ -43,7 +43,6 @@ import {
 } from '../../src/features/media/image-upload';
 import { processProfileImage } from '../../src/features/media/image-processor';
 import {
-  cancelProfileImage,
   stageProfileImage,
   type ProfileImageState,
 } from '../../src/features/media/profile-image-state';
@@ -169,6 +168,7 @@ export default function ProfileScreen() {
         setProfileImage((current) =>
           stageProfileImage(current, result.asset.uri),
         );
+        void uploadSelectedImage(result.asset);
       } else if (result.reason === 'permission-denied') {
         setImageError(result.message);
         setSettingsRequired(!result.canAskAgain);
@@ -231,8 +231,8 @@ export default function ProfileScreen() {
     }
   }
 
-  async function uploadSelectedImage() {
-    if (!selectedAsset || uploadInFlight.current) {
+  async function uploadSelectedImage(asset: ImagePickerAsset) {
+    if (uploadInFlight.current) {
       return;
     }
 
@@ -245,9 +245,9 @@ export default function ProfileScreen() {
     try {
       setUploadStage('processing');
       const processedImage = await processProfileImage(
-        selectedAsset.uri,
-        selectedAsset.width,
-        selectedAsset.height,
+        asset.uri,
+        asset.width,
+        asset.height,
       );
       if (controller.signal.aborted) {
         throw new AvatarUploadCancelledError();
@@ -282,6 +282,7 @@ export default function ProfileScreen() {
         setImageError(
           'Upload cancelled. The server may have received the image already; retrying is safe.',
         );
+        setRetryableUpload(true);
       } else {
         setImageError(
           error instanceof Error
@@ -303,13 +304,6 @@ export default function ProfileScreen() {
 
   function cancelUpload() {
     uploadController.current?.abort();
-  }
-
-  function cancelImageSelection() {
-    setSelectedAsset(null);
-    setRetryableUpload(false);
-    setProfileImage((current) => cancelProfileImage(current));
-    setImageError(null);
   }
 
   return (
@@ -413,45 +407,11 @@ export default function ProfileScreen() {
                 onPress={() => setAvatarModal('actions')}
                 disabled={
                   imageSource !== null ||
-                  uploadStage !== 'idle' ||
                   deletingAvatar
                 }
                 loading={deletingAvatar}
                 style={styles.editPhotoButton}
               />
-              {profileImage.selectedUri ? (
-                <View style={styles.imageActions}>
-                  <Button
-                    title={
-                      uploadStage === 'processing'
-                        ? 'Preparing photo…'
-                        : uploadStage === 'uploading'
-                          ? 'Uploading…'
-                          : retryableUpload
-                            ? 'Retry upload'
-                            : 'Upload profile photo'
-                    }
-                    onPress={() => void uploadSelectedImage()}
-                    disabled={uploadStage !== 'idle'}
-                    loading={uploadStage !== 'idle'}
-                    style={styles.imageAction}
-                  />
-                  <Button
-                    title={
-                      uploadStage === 'idle'
-                        ? 'Cancel selection'
-                        : 'Cancel upload'
-                    }
-                    variant="quiet"
-                    onPress={
-                      uploadStage === 'idle'
-                        ? cancelImageSelection
-                        : cancelUpload
-                    }
-                    style={styles.imageAction}
-                  />
-                </View>
-              ) : null}
               {uploadStage === 'uploading' ? (
                 <View style={styles.uploadProgress}>
                   <Text
@@ -680,7 +640,11 @@ export default function ProfileScreen() {
                   </Text>
                   <Pressable
                     accessibilityRole="button"
-                    disabled={imageSource !== null}
+                    disabled={
+                      imageSource !== null ||
+                      uploadStage !== 'idle' ||
+                      deletingAvatar
+                    }
                     onPress={() => {
                       setAvatarModal(null);
                       void chooseProfileImage('camera');
@@ -691,7 +655,11 @@ export default function ProfileScreen() {
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    disabled={imageSource !== null}
+                    disabled={
+                      imageSource !== null ||
+                      uploadStage !== 'idle' ||
+                      deletingAvatar
+                    }
                     onPress={() => {
                       setAvatarModal(null);
                       void chooseProfileImage('library');
@@ -702,9 +670,36 @@ export default function ProfileScreen() {
                       Choose from gallery
                     </Text>
                   </Pressable>
-                  {hasSavedAvatar ? (
+                  {uploadStage !== 'idle' ? (
                     <Pressable
                       accessibilityRole="button"
+                      onPress={() => {
+                        setAvatarModal(null);
+                        cancelUpload();
+                      }}
+                      style={styles.actionSheetOption}
+                    >
+                      <Text style={styles.deletePhotoText}>Cancel upload</Text>
+                    </Pressable>
+                  ) : null}
+                  {selectedAsset && retryableUpload && uploadStage === 'idle' ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setAvatarModal(null);
+                        void uploadSelectedImage(selectedAsset);
+                      }}
+                      style={styles.actionSheetOption}
+                    >
+                      <Text style={styles.actionSheetOptionText}>
+                        Retry upload
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {hasSavedAvatar && uploadStage === 'idle' ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={deletingAvatar}
                       onPress={confirmDeleteAvatar}
                       style={styles.actionSheetOption}
                     >
