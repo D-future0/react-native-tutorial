@@ -82,15 +82,26 @@ export async function uploadProfileImage({
       },
       signal,
       onProgress: ({ bytesSent, totalBytes }) => {
+        const sentByteCount = Number(bytesSent);
+        const totalByteCount = Number(totalBytes);
         const percentage =
-          totalBytes > 0
+          Number.isFinite(sentByteCount) &&
+          Number.isFinite(totalByteCount) &&
+          totalByteCount > 0
             ? Math.max(
                 0,
-                Math.min(100, Math.round((bytesSent / totalBytes) * 100)),
+                Math.min(
+                  100,
+                  Math.round((sentByteCount / totalByteCount) * 100),
+                ),
               )
             : 0;
 
-        onProgress?.({ percentage, bytesSent, totalBytes });
+        onProgress?.({
+          percentage,
+          bytesSent: sentByteCount,
+          totalBytes: totalByteCount,
+        });
       },
     },
   );

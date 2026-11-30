@@ -63,9 +63,12 @@ describe('uploadProfileImage', () => {
       }),
     );
     const options = mocks.createUploadTask.mock.calls[0]?.[1] as {
-      onProgress: (progress: { bytesSent: number; totalBytes: number }) => void;
+      onProgress: (progress: {
+        bytesSent: number | bigint;
+        totalBytes: number | bigint;
+      }) => void;
     };
-    options.onProgress({ bytesSent: 25, totalBytes: 100 });
+    options.onProgress({ bytesSent: 25n, totalBytes: 100n });
     expect(onProgress).toHaveBeenCalledWith({
       percentage: 25,
       bytesSent: 25,
