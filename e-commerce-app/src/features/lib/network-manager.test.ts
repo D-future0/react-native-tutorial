@@ -21,6 +21,7 @@ describe('isNetworkOnline', () => {
     [{ isConnected: true, isInternetReachable: null }, true],
     [{ isConnected: true, isInternetReachable: false }, false],
     [{ isConnected: false, isInternetReachable: true }, false],
+    [{ isConnected: false, isInternetReachable: false }, false],
     [{ isConnected: null, isInternetReachable: null }, false],
   ] as const)(
     'returns %s for the given connectivity state',
