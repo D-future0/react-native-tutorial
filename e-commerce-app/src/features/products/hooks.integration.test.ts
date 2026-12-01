@@ -1,4 +1,8 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import {
+  environmentManager,
+  QueryClient,
+  QueryObserver,
+} from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCartStore } from '../cart/store';
 import { ApiError } from '../lib/api-client';
@@ -95,6 +99,7 @@ describe('product availability integration', () => {
 
   it('refreshes the active catalog periodically while online', async () => {
     vi.useFakeTimers();
+    environmentManager.setIsServer(() => false);
     fetchProductsMock.mockResolvedValue([product]);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -117,11 +122,13 @@ describe('product availability integration', () => {
       unsubscribe();
       queryClient.clear();
       vi.useRealTimers();
+      environmentManager.setIsServer(() => true);
     }
   });
 
   it('does not periodically refresh the catalog while offline', async () => {
     vi.useFakeTimers();
+    environmentManager.setIsServer(() => false);
     fetchProductsMock.mockResolvedValue([product]);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -143,6 +150,7 @@ describe('product availability integration', () => {
       unsubscribe();
       queryClient.clear();
       vi.useRealTimers();
+      environmentManager.setIsServer(() => true);
     }
   });
 });
