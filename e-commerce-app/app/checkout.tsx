@@ -2,7 +2,6 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  AppState,
   KeyboardAvoidingView,
   Linking,
   Pressable,
@@ -21,6 +20,8 @@ import { cartProductsQueryKey } from '../src/features/cart/background-refresh';
 import { useCartStore } from '../src/features/cart/store';
 import { useCreateOrder } from '../src/features/orders/hooks';
 import { useAuthStore } from '../src/features/auth/store';
+import { appLifecycleManager } from '../src/features/lib/app-lifecycle';
+import { useSensitiveScreenProtection } from '../src/features/lib/sensitive-screen-protection';
 import { useNetworkOnline } from '../src/features/lib/network-manager';
 import { formatPrice, theme } from '../src/theme';
 import {
@@ -29,6 +30,7 @@ import {
 } from '../src/services/location.service';
 
 export default function CheckoutScreen() {
+  useSensitiveScreenProtection('checkout');
   const items = useCartStore((state) => state.items);
   const clearCart = useCartStore((state) => state.clearCart);
   const refreshError = useCartStore((state) => state.refreshError);
@@ -75,8 +77,8 @@ export default function CheckoutScreen() {
   );
 
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'background' && hasActiveLookup.current) {
+    const unsubscribe = appLifecycleManager.subscribe((event) => {
+      if (event.type === 'background' && hasActiveLookup.current) {
         locationRequestId.current += 1;
         hasActiveLookup.current = false;
         wasInterrupted.current = true;
@@ -85,13 +87,17 @@ export default function CheckoutScreen() {
         setLocationNotice(
           'Location lookup was interrupted when the app went into the background. Retry or enter your address manually.',
         );
-      } else if (state === 'active' && permissionDeniedRef.current) {
+      } else if (
+        event.type === 'stateChange' &&
+        event.currentState === 'active' &&
+        permissionDeniedRef.current
+      ) {
         permissionDeniedRef.current = false;
         setPermissionDenied(false);
       }
     });
 
-    return () => subscription.remove();
+    return unsubscribe;
   }, []);
 
   const totalCents = items.reduce(

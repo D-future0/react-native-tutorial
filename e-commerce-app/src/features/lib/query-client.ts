@@ -1,14 +1,21 @@
 import { focusManager, QueryClient } from '@tanstack/react-query';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
+import { appLifecycleManager } from './app-lifecycle';
 import { PRODUCT_QUERY_CACHE_MAX_AGE } from './product-query-persistence';
 
 if (Platform.OS !== 'web') {
   focusManager.setEventListener((setFocused) => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      setFocused(state === 'active');
+    const unsubscribe = appLifecycleManager.subscribe((event) => {
+      if (event.type === 'stateChange' && event.currentState !== 'unknown') {
+        setFocused(event.currentState === 'active');
+      }
     });
+    const currentState = appLifecycleManager.getSnapshot().currentState;
+    if (currentState !== 'unknown') {
+      setFocused(currentState === 'active');
+    }
 
-    return () => subscription.remove();
+    return unsubscribe;
   });
 }
 

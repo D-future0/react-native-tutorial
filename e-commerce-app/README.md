@@ -59,6 +59,35 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   Browsers use a single AsyncStorage record because Expo SecureStore is not
   available on web; browser storage is not equivalent to native secure storage.
 
+## Lifecycle, session recovery, and privacy
+
+The app tracks active, inactive, and background transitions through a shared
+lifecycle manager. It tolerates an initially unavailable native app state,
+ignores duplicate transitions, and records the duration of actual background
+sessions.
+
+When the app returns to the foreground, recovery runs only after a real
+background session and while the device is online. Sessions away for at least
+five minutes are validated through the existing authentication and refresh
+flow. Concurrent refreshes share the session manager's in-flight operation; an
+expired or revoked session is cleared without redirect loops. Recovery refreshes
+only relevant cart-product data, preserves cached data, and coalesces overlapping
+recovery events. Offline returns keep cached data available without invalidating
+queries.
+
+Native screen-capture protection is active while these sensitive routes are
+focused: profile, bag, checkout, and order history. Android uses the native
+screen-capture prevention flag, which also protects app-switcher previews. iOS
+blocks screenshots and recordings on protected routes and blurs the app preview
+in the app switcher. Protection is released when a protected route loses focus.
+Web does not provide equivalent native screenshot or app-switcher protection;
+do not treat browser screens as protected by this feature.
+
+`expo-screen-capture` is a native module. Rebuild a custom development client or
+native app binary after installing it; a JavaScript reload alone does not add
+native code. These protections do not prevent capture by an external camera or
+guarantee protection on compromised devices.
+
 Available commands:
 
 ```bash

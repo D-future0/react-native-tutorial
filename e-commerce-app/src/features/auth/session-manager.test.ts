@@ -17,6 +17,7 @@ import {
   logoutSession,
   refreshAccessToken,
   restoreSession,
+  validateForegroundSession,
 } from './session-manager';
 
 vi.mock('../lib/api-client', () => ({
@@ -90,6 +91,46 @@ describe('auth session lifecycle', () => {
     expect(refreshMock).not.toHaveBeenCalled();
   });
 
+  it('logs out when foreground validation rejects the current session', async () => {
+    useAuthStore.getState().setAccessToken('stored-access-token');
+    fetchUserMock.mockRejectedValueOnce(new ApiError('Unauthorized', 401));
+
+    await expect(
+      validateForegroundSession('stored-access-token'),
+    ).rejects.toMatchObject({ status: 401 });
+
+    expect(fetchUserMock).toHaveBeenCalledWith('stored-access-token');
+    expect(removeTokensMock).toHaveBeenCalledOnce();
+    expect(revokeMock).toHaveBeenCalledWith('stored-refresh-token');
+    expect(useAuthStore.getState().accessToken).toBeNull();
+  });
+
+  it('does not log out a newer session after stale foreground validation fails', async () => {
+    let rejectValidation!: (error: Error) => void;
+    fetchUserMock.mockReturnValueOnce(
+      new Promise<User>((_resolve, reject) => {
+        rejectValidation = reject;
+      }),
+    );
+    useAuthStore.getState().setAccessToken('stored-access-token');
+    const validation = validateForegroundSession('stored-access-token');
+    await vi.waitFor(() => expect(fetchUserMock).toHaveBeenCalledOnce());
+
+    await establishSession(
+      Promise.resolve({
+        ...authResponse,
+        accessToken: 'newer-access-token',
+        refreshToken: 'newer-refresh-token',
+      }),
+    );
+    rejectValidation(new ApiError('Unauthorized', 401));
+
+    await expect(validation).rejects.toMatchObject({ status: 401 });
+    expect(removeTokensMock).not.toHaveBeenCalled();
+    expect(revokeMock).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().accessToken).toBe('newer-access-token');
+  });
+
   it('returns signed out when neither token exists', async () => {
     getTokensMock.mockResolvedValue({
       accessToken: null,
@@ -141,6 +182,31 @@ describe('auth session lifecycle', () => {
       'Secure storage unavailable',
     );
     expect(useAuthStore.getState().accessToken).toBeNull();
+  });
+
+  it('shares one token rotation across concurrent refresh requests', async () => {
+    let resolveRefresh!: (response: AuthResponse) => void;
+    refreshMock.mockReturnValue(
+      new Promise<AuthResponse>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    const firstRefresh = refreshAccessToken('expired-access-token');
+    const secondRefresh = refreshAccessToken('expired-access-token');
+    const thirdRefresh = refreshAccessToken('expired-access-token');
+    await vi.waitFor(() => expect(refreshMock).toHaveBeenCalledOnce());
+
+    resolveRefresh(authResponse);
+
+    await expect(
+      Promise.all([firstRefresh, secondRefresh, thirdRefresh]),
+    ).resolves.toEqual([
+      'new-access-token',
+      'new-access-token',
+      'new-access-token',
+    ]);
+    expect(saveTokensMock).toHaveBeenCalledOnce();
+    expect(refreshMock).toHaveBeenCalledWith('stored-refresh-token');
   });
 
   it('does not authenticate if saving rotated tokens fails', async () => {

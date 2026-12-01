@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Product } from '../types';
 import { useCartStore } from '../cart/store';
+import { cartProductsQueryKey } from '../cart/query-keys';
 import { fetchProduct, fetchProducts } from './api';
 import { isConfirmedProductUnavailable } from './product-availability';
 
@@ -24,7 +25,7 @@ export async function fetchProductWithAvailability(
       queryClient.setQueryData<Product[]>(['products'], (products) =>
         products?.filter((product) => product.id !== id),
       );
-      queryClient.setQueryData<Product[]>(['cart-products'], (products) =>
+      queryClient.setQueryData<Product[]>(cartProductsQueryKey, (products) =>
         products?.filter((product) => product.id !== id),
       );
       useCartStore.getState().markUnavailable(id);

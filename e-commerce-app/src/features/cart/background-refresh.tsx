@@ -1,9 +1,11 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Platform } from 'react-native';
 import { fetchProducts } from '../products/api';
+import { cartProductsQueryKey } from './query-keys';
 import { useCartStore } from './store';
 
-export const cartProductsQueryKey = ['cart-products'] as const;
+export { cartProductsQueryKey } from './query-keys';
 
 export default function CartBackgroundRefresh() {
   const itemCount = useCartStore((state) => state.items.length);
@@ -14,7 +16,7 @@ export default function CartBackgroundRefresh() {
     queryFn: ({ signal }) => fetchProducts(signal),
     enabled: itemCount > 0,
     refetchInterval: itemCount > 0 ? 60_000 : false,
-    refetchOnWindowFocus: 'always',
+    refetchOnWindowFocus: Platform.OS === 'web' ? 'always' : false,
     refetchOnReconnect: true,
   });
 

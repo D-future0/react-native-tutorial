@@ -132,6 +132,25 @@ export async function restoreSession(): Promise<string | null> {
   return isSessionCurrent(generation) ? refreshedAccessToken : null;
 }
 
+export async function validateForegroundSession(
+  accessToken: string,
+): Promise<void> {
+  const generation = sessionGeneration;
+  try {
+    await fetchCurrentUser(accessToken);
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 401 &&
+      isSessionCurrent(generation) &&
+      useAuthStore.getState().accessToken
+    ) {
+      await logoutSession();
+    }
+    throw error;
+  }
+}
+
 export function refreshAccessToken(expiredAccessToken: string): Promise<string> {
   if (logoutOperations > 0) {
     return Promise.reject(new SessionOperationCancelledError());

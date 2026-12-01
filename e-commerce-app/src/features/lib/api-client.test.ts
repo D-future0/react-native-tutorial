@@ -39,6 +39,90 @@ describe('apiRequest access-token refresh', () => {
     });
   });
 
+  it('shares one rotation across three concurrent protected requests', async () => {
+    const fetchMock = vi.fn<typeof fetch>((_input, init) => {
+      const authorization = new Headers(init?.headers).get('Authorization');
+      return Promise.resolve(
+        authorization === 'Bearer new-access-token'
+          ? jsonResponse(200, { authorization })
+          : jsonResponse(401, { message: 'Expired' }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const rotate = vi.fn().mockResolvedValue('new-access-token');
+    let refreshInFlight: Promise<string> | null = null;
+    const refresh = vi.fn((): Promise<string> => {
+      if (refreshInFlight) return refreshInFlight;
+      const inFlight = rotate().finally(() => {
+        refreshInFlight = null;
+      });
+      refreshInFlight = inFlight;
+      return inFlight;
+    });
+    setAccessTokenRefresher(refresh);
+
+    await expect(
+      Promise.all(
+        ['/cart', '/orders', '/profile'].map((path) =>
+          apiRequest<{ authorization: string }>(path, {
+            token: 'expired-token',
+          }),
+        ),
+      ),
+    ).resolves.toEqual(
+      Array(3).fill({ authorization: 'Bearer new-access-token' }),
+    );
+
+    expect(rotate).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('rejects all waiting requests without retrying when refresh fails', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse(401, { message: 'Expired' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const persistenceError = new Error('Secure storage unavailable');
+    let refreshInFlight: Promise<string> | null = null;
+    const rotate = vi.fn().mockRejectedValue(persistenceError);
+    const refresh = vi.fn((): Promise<string> => {
+      if (refreshInFlight) return refreshInFlight;
+      const inFlight = rotate().finally(() => {
+        refreshInFlight = null;
+      });
+      refreshInFlight = inFlight;
+      return inFlight;
+    });
+    setAccessTokenRefresher(refresh);
+
+    const results = await Promise.allSettled(
+      ['/cart', '/orders', '/profile'].map((path) =>
+        apiRequest(path, { token: 'expired-token' }),
+      ),
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results.every((result) => result.status === 'rejected')).toBe(true);
+    expect(rotate).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry a protected request more than once', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse(401, { message: 'Still unauthorized' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const refresh = vi.fn().mockResolvedValue('new-access-token');
+    setAccessTokenRefresher(refresh);
+
+    await expect(
+      apiRequest('/orders', { token: 'expired-token' }),
+    ).rejects.toBeInstanceOf(ApiError);
+
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not refresh login or refresh requests without an access token', async () => {
     vi.stubGlobal(
       'fetch',

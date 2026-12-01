@@ -29,6 +29,7 @@ import {
   logoutSession,
 } from '../../src/features/auth/session-manager';
 import { useAuthStore } from '../../src/features/auth/store';
+import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
 import { loginSchema, registerSchema } from '../../src/features/auth/validation';
 import {
   selectImage,
@@ -53,6 +54,7 @@ type ImageUploadStage = 'idle' | 'processing' | 'uploading';
 type AvatarModal = 'actions' | 'confirm-delete' | 'viewer' | null;
 
 export default function ProfileScreen() {
+  useSensitiveScreenProtection('profile');
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((state) => state.accessToken);
   const setAccessToken = useAuthStore((state) => state.setAccessToken);
@@ -446,9 +448,9 @@ export default function ProfileScreen() {
                   style={styles.settingsButton}
                 />
               ) : null}
-              <Text style={styles.imageDisclosure}>
-                Your profile photo is saved to your account when the upload succeeds.
-              </Text>
+            {/* <Text style={styles.imageDisclosure}>
+              Your profile photo is saved to your account when the upload succeeds.
+            </Text> */}
               {imageError ? (
                 <Text accessibilityLiveRegion="polite" style={styles.error}>
                   {imageError}

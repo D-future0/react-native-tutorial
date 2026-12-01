@@ -13,6 +13,8 @@ import {
 } from '../src/features/auth/session-manager';
 import { useAuthStore } from '../src/features/auth/store';
 import CartBackgroundRefresh from '../src/features/cart/background-refresh';
+import { installForegroundRecovery } from '../src/features/lib/foreground-recovery';
+import { installAppSwitcherProtection } from '../src/features/lib/sensitive-screen-protection';
 import { queryClient } from '../src/features/lib/query-client';
 import { installNetworkManager } from '../src/features/lib/network-manager';
 import {
@@ -59,8 +61,13 @@ export default function RootLayout() {
   useEffect(() => {
     installNetworkManager();
     installSessionRefresh();
+    const uninstallForegroundRecovery =
+      installForegroundRecovery(queryClient);
     void Promise.resolve().then(restoreSession);
+    return uninstallForegroundRecovery;
   }, [restoreSession]);
+
+  useEffect(() => installAppSwitcherProtection(), []);
 
   return (
     <SafeAreaProvider>

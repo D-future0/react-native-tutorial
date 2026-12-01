@@ -15,9 +15,11 @@ import EmptyState from '../../src/components/EmptyState';
 import LoadingState from '../../src/components/LoadingState';
 import { cartProductsQueryKey } from '../../src/features/cart/background-refresh';
 import { useCartStore } from '../../src/features/cart/store';
+import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
 import { formatPrice, theme } from '../../src/theme';
 
 export default function CartScreen() {
+  useSensitiveScreenProtection('cart');
   const items = useCartStore((state) => state.items);
   const isHydrated = useCartStore((state) => state.isHydrated);
   const updateQuantity = useCartStore((state) => state.updateQuantity);
