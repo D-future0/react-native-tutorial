@@ -41,6 +41,8 @@ model User {
   orders       Order[]
   refreshTokens RefreshToken[]
   sessions     Session[]
+
+  @@index([avatarPublicId])
 }
 
 model Session {
@@ -71,4 +73,16 @@ model RefreshToken {
   @@index([userId])
   @@index([sessionId])
   @@index([expiresAt])
+}
+
+model AvatarAssetCleanup {
+  publicId       String   @id
+  userId         String
+  createdAt      DateTime @default(now())
+  attempts       Int      @default(0)
+  nextAttemptAt  DateTime @default(now())
+  lastError      String?
+
+  @@index([nextAttemptAt])
+  @@index([userId])
 }

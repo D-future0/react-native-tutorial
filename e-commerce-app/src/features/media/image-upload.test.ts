@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createUploadTask: vi.fn(),
   uploadAsync: vi.fn(),
   release: vi.fn(),
+  refreshAccessToken: vi.fn(),
   exists: true,
   size: 400_000,
 }));
@@ -25,11 +26,16 @@ vi.mock('expo-file-system', () => ({
   UploadType: { MULTIPART: 1 },
 }));
 
+vi.mock('../auth/session-manager', () => ({
+  refreshAccessToken: mocks.refreshAccessToken,
+}));
+
 describe('uploadProfileImage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.exists = true;
     mocks.size = 400_000;
+    mocks.refreshAccessToken.mockResolvedValue('refreshed-access-token');
     mocks.createUploadTask.mockReturnValue({
       uploadAsync: mocks.uploadAsync,
       release: mocks.release,
@@ -98,6 +104,73 @@ describe('uploadProfileImage', () => {
       signal: controller.signal,
     });
     expect(mocks.release).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes an expired access token and retries the same multipart upload once', async () => {
+    mocks.uploadAsync
+      .mockResolvedValueOnce({
+        status: 401,
+        body: JSON.stringify({ message: 'Unauthorized' }),
+      })
+      .mockResolvedValueOnce({
+        status: 201,
+        body: JSON.stringify({
+          url: 'https://res.cloudinary.com/shoppi/image/upload/avatar.jpg',
+          publicId: 'profile-avatars/user-1/avatar',
+        }),
+      });
+
+    await expect(
+      uploadProfileImage({
+        uri: 'file:///profile.jpg',
+        accessToken: 'expired-access-token',
+        apiUrl: 'https://api.shoppi.test',
+      }),
+    ).resolves.toMatchObject({
+      publicId: 'profile-avatars/user-1/avatar',
+    });
+
+    expect(mocks.refreshAccessToken).toHaveBeenCalledOnce();
+    expect(mocks.refreshAccessToken).toHaveBeenCalledWith(
+      'expired-access-token',
+    );
+    expect(mocks.createUploadTask).toHaveBeenNthCalledWith(
+      1,
+      'https://api.shoppi.test/users/me/avatar',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer expired-access-token' },
+      }),
+    );
+    expect(mocks.createUploadTask).toHaveBeenNthCalledWith(
+      2,
+      'https://api.shoppi.test/users/me/avatar',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer refreshed-access-token' },
+      }),
+    );
+    expect(mocks.release).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry the upload repeatedly when the refreshed token is rejected', async () => {
+    mocks.uploadAsync.mockResolvedValue({
+      status: 401,
+      body: JSON.stringify({ message: 'Unauthorized' }),
+    });
+
+    await expect(
+      uploadProfileImage({
+        uri: 'file:///profile.jpg',
+        accessToken: 'expired-access-token',
+        apiUrl: 'https://api.shoppi.test',
+      }),
+    ).rejects.toMatchObject({
+      status: 401,
+      retryable: false,
+    });
+
+    expect(mocks.refreshAccessToken).toHaveBeenCalledOnce();
+    expect(mocks.createUploadTask).toHaveBeenCalledTimes(2);
+    expect(mocks.release).toHaveBeenCalledTimes(2);
   });
 
   it('marks server errors as retryable when they may recover', async () => {

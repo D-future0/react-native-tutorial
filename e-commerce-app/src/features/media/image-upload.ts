@@ -1,4 +1,5 @@
 import { File, UploadType } from 'expo-file-system';
+import { refreshAccessToken } from '../auth/session-manager';
 import { MAX_PROFILE_IMAGE_SIZE_BYTES } from './image-constants';
 
 export type UploadProgress = {
@@ -70,44 +71,25 @@ export async function uploadProfileImage({
     throw new AvatarUploadError('The processed image exceeds the 5 MB limit.', 413, false);
   }
 
-  const task = file.createUploadTask(
-    `${apiUrl.replace(/\/+$/, '')}/users/me/avatar`,
-    {
-      httpMethod: 'POST',
-      uploadType: UploadType.MULTIPART,
-      fieldName: 'file',
-      mimeType: 'image/jpeg',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
+  const endpoint = `${apiUrl.replace(/\/+$/, '')}/users/me/avatar`;
+  let currentAccessToken = accessToken;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal?.aborted) {
+      throw new AvatarUploadCancelledError();
+    }
+
+    const response = await uploadOnce(
+      file,
+      endpoint,
+      currentAccessToken,
       signal,
-      onProgress: ({ bytesSent, totalBytes }) => {
-        const sentByteCount = Number(bytesSent);
-        const totalByteCount = Number(totalBytes);
-        const percentage =
-          Number.isFinite(sentByteCount) &&
-          Number.isFinite(totalByteCount) &&
-          totalByteCount > 0
-            ? Math.max(
-                0,
-                Math.min(
-                  100,
-                  Math.round((sentByteCount / totalByteCount) * 100),
-                ),
-              )
-            : 0;
+      onProgress,
+    );
+    if (response.status === 401 && attempt === 0) {
+      currentAccessToken = await refreshAccessToken(currentAccessToken);
+      continue;
+    }
 
-        onProgress?.({
-          percentage,
-          bytesSent: sentByteCount,
-          totalBytes: totalByteCount,
-        });
-      },
-    },
-  );
-
-  try {
-    const response = await task.uploadAsync();
     if (response.status < 200 || response.status >= 300) {
       throw new AvatarUploadError(
         getResponseMessage(response.body, response.status),
@@ -130,12 +112,60 @@ export async function uploadProfileImage({
     }
 
     return { url: data.url, publicId: data.publicId };
+  }
+
+  throw new AvatarUploadError(
+    'Could not upload the profile photo.',
+    null,
+    false,
+  );
+}
+
+async function uploadOnce(
+  file: File,
+  endpoint: string,
+  accessToken: string,
+  signal: AbortSignal | undefined,
+  onProgress: UploadOptions['onProgress'],
+): Promise<{ status: number; body: string }> {
+  const task = file.createUploadTask(endpoint, {
+    httpMethod: 'POST',
+    uploadType: UploadType.MULTIPART,
+    fieldName: 'file',
+    mimeType: 'image/jpeg',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    signal,
+    onProgress: ({ bytesSent, totalBytes }) => {
+      const sentByteCount = Number(bytesSent);
+      const totalByteCount = Number(totalBytes);
+      const percentage =
+        Number.isFinite(sentByteCount) &&
+        Number.isFinite(totalByteCount) &&
+        totalByteCount > 0
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round((sentByteCount / totalByteCount) * 100),
+              ),
+            )
+          : 0;
+
+      onProgress?.({
+        percentage,
+        bytesSent: sentByteCount,
+        totalBytes: totalByteCount,
+      });
+    },
+  });
+
+  try {
+    return await task.uploadAsync();
   } catch (error) {
     if (signal?.aborted || isAbortError(error)) {
       throw new AvatarUploadCancelledError();
-    }
-    if (error instanceof AvatarUploadError) {
-      throw error;
     }
     throw new AvatarUploadError(
       'Could not connect to the server while uploading your profile photo.',

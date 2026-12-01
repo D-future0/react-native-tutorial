@@ -170,8 +170,10 @@ Send an authenticated `multipart/form-data` request with the image in the
 signature, stores them in Cloudinary, and returns `url` and `publicId`.
 `GET /auth/me` includes the current `avatarUrl`. Re-uploading identical image
 content reuses its Cloudinary public ID rather than creating duplicate assets.
-Deleting a profile image removes it from Cloudinary and clears the user's avatar
-fields.
+Avatar changes are serialized per user. Replacing or deleting an image clears
+or updates the database reference before queuing the previous Cloudinary asset
+for deletion. Failed asset deletions are retried by a background worker with
+increasing delays; the cleanup queue is stored in PostgreSQL.
 
 Product endpoints are public; order endpoints, `/auth/me`, and profile image
 uploads require authentication.

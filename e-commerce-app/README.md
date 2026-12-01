@@ -41,8 +41,9 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   camera, gallery, and deletion of the saved profile photo. JPEG uploads are
   resized to a 1024-pixel maximum and compressed before upload; progress,
   cancellation, duplicate prevention, and retry for recoverable failures are
-  supported. Client-side validation is for user experience only; the server
-  also validates uploads.
+  supported. Expired access tokens use the shared session refresh flow and the
+  upload is retried once. Client-side validation is for user experience only;
+  the server also validates uploads.
 - Restore public product and cart-product query data from AsyncStorage for up to
   seven days. Cached details remain visible offline with a stale/offline notice;
   authentication and order queries are not persisted.
