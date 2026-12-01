@@ -1,4 +1,8 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+} from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { ConfigService } from '@nestjs/config';
@@ -36,6 +40,8 @@ const uploadedImage = {
 
 function createService(initialAvatarId: string | null = 'old-avatar') {
   let avatarPublicId = initialAvatarId;
+  let avatarOperationId: string | null = null;
+  let avatarOperationHeartbeatAt: Date | null = null;
   const cleanupJobs = new Map<
     string,
     {
@@ -49,24 +55,63 @@ function createService(initialAvatarId: string | null = 'old-avatar') {
   >();
   const findUnique = vi.fn().mockImplementation(async () => ({
     avatarPublicId,
+    avatarOperationId,
+    avatarOperationHeartbeatAt,
   }));
-  const updateMany = vi.fn().mockImplementation(
-    async (args: {
-      where: { avatarPublicId?: string | null };
-      data: { avatarPublicId?: string | null; avatarUrl?: string | null };
-    }) => {
-      if (
-        Object.prototype.hasOwnProperty.call(args.where, 'avatarPublicId') &&
-        args.where.avatarPublicId !== avatarPublicId
-      ) {
-        return { count: 0 };
-      }
-      if (Object.prototype.hasOwnProperty.call(args.data, 'avatarPublicId')) {
-        avatarPublicId = args.data.avatarPublicId ?? null;
-      }
-      return { count: 1 };
-    },
-  );
+  const updateManyHandler = async (args: {
+    where: {
+      id?: string;
+      avatarPublicId?: string | null;
+      avatarOperationId?: string | null;
+      avatarOperationHeartbeatAt?: Date | null;
+    };
+    data: {
+      avatarPublicId?: string | null;
+      avatarUrl?: string | null;
+      avatarOperationId?: string | null;
+      avatarOperationHeartbeatAt?: Date | null;
+    };
+  }) => {
+    if (
+      Object.prototype.hasOwnProperty.call(args.where, 'avatarPublicId') &&
+      args.where.avatarPublicId !== avatarPublicId
+    ) {
+      return { count: 0 };
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(args.where, 'avatarOperationId') &&
+      args.where.avatarOperationId !== avatarOperationId
+    ) {
+      return { count: 0 };
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(
+        args.where,
+        'avatarOperationHeartbeatAt',
+      ) &&
+      args.where.avatarOperationHeartbeatAt?.getTime() !==
+        avatarOperationHeartbeatAt?.getTime()
+    ) {
+      return { count: 0 };
+    }
+    if (Object.prototype.hasOwnProperty.call(args.data, 'avatarPublicId')) {
+      avatarPublicId = args.data.avatarPublicId ?? null;
+    }
+    if (Object.prototype.hasOwnProperty.call(args.data, 'avatarOperationId')) {
+      avatarOperationId = args.data.avatarOperationId ?? null;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(
+        args.data,
+        'avatarOperationHeartbeatAt',
+      )
+    ) {
+      avatarOperationHeartbeatAt =
+        args.data.avatarOperationHeartbeatAt ?? null;
+    }
+    return { count: 1 };
+  };
+  const updateMany = vi.fn(updateManyHandler);
   const findFirst = vi.fn().mockImplementation(
     async (args: { where: { avatarPublicId: string } }) =>
       avatarPublicId === args.where.avatarPublicId ? { id: 'user-1' } : null,
@@ -145,11 +190,18 @@ function createService(initialAvatarId: string | null = 'old-avatar') {
     user: { findUnique, updateMany, findFirst },
     avatarAssetCleanup: cleanupModel,
   };
+  let transactionDepth = 0;
   const prisma = {
     ...tx,
     $transaction: vi.fn(
-      async (callback: (transaction: typeof tx) => Promise<unknown>) =>
-        callback(tx),
+      async (callback: (transaction: typeof tx) => Promise<unknown>) => {
+        transactionDepth += 1;
+        try {
+          return await callback(tx);
+        } finally {
+          transactionDepth -= 1;
+        }
+      },
     ),
   } as unknown as PrismaService;
   const configGet = vi.fn((key: string) =>
@@ -165,6 +217,18 @@ function createService(initialAvatarId: string | null = 'old-avatar') {
     cleanupJobs,
     transaction: tx,
     configGet,
+    updateManyHandler,
+    isInTransaction: () => transactionDepth > 0,
+    setAvatarState: (
+      publicId: string | null,
+      operationId: string | null,
+      heartbeatAt: Date | null,
+    ) => {
+      avatarPublicId = publicId;
+      avatarOperationId = operationId;
+      avatarOperationHeartbeatAt = heartbeatAt;
+    },
+    getAvatarPublicId: () => avatarPublicId,
   };
 }
 
@@ -216,7 +280,28 @@ describe('AvatarService', () => {
   });
 
   it('stores the JPEG, updates the profile, then cleans up the replaced image', async () => {
-    const { service, updateMany, cleanupJobs, transaction } = createService();
+    const {
+      service,
+      updateMany,
+      cleanupJobs,
+      transaction,
+      isInTransaction,
+    } = createService();
+    cloudinaryMocks.uploadStream.mockImplementationOnce(
+      (_options, callback) => {
+        expect(isInTransaction()).toBe(false);
+        callback(null, uploadedImage);
+        return new Writable({
+          write(_chunk, _encoding, done) {
+            done();
+          },
+        });
+      },
+    );
+    cloudinaryMocks.destroy.mockImplementationOnce(async () => {
+      expect(isInTransaction()).toBe(false);
+      return { result: 'ok' };
+    });
 
     await expect(
       service.uploadProfileImage('user-1', validFile),
@@ -234,13 +319,19 @@ describe('AvatarService', () => {
       }),
       expect.any(Function),
     );
-    expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
-      data: {
-        avatarUrl: uploadedImage.secure_url,
-        avatarPublicId: uploadedImage.public_id,
-      },
-    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'user-1',
+          avatarOperationId: expect.any(String),
+        }),
+        data: expect.objectContaining({
+          avatarUrl: uploadedImage.secure_url,
+          avatarPublicId: uploadedImage.public_id,
+          avatarOperationId: null,
+        }),
+      }),
+    );
     expect(cloudinaryMocks.destroy).toHaveBeenCalledWith('old-avatar', {
       resource_type: 'image',
       invalidate: true,
@@ -249,7 +340,7 @@ describe('AvatarService', () => {
       cloudinaryMocks.destroy.mock.invocationCallOrder[0] ?? Infinity,
     );
     expect(cleanupJobs.has('old-avatar')).toBe(false);
-    expect(transaction.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(transaction.$queryRaw).toHaveBeenCalledTimes(4);
   });
 
   it('configures Cloudinary from CLOUDINARY_URL when provided', async () => {
@@ -270,10 +361,63 @@ describe('AvatarService', () => {
     });
   });
 
+  it('rejects concurrent work and prevents a stale upload from replacing a newer avatar', async () => {
+    const {
+      service,
+      updateMany,
+      cleanupJobs,
+      setAvatarState,
+      getAvatarPublicId,
+    } = createService();
+    let finishUpload:
+      | ((error: Error | null, result?: typeof uploadedImage) => void)
+      | undefined;
+    cloudinaryMocks.uploadStream.mockImplementationOnce(
+      (_options, callback) => {
+        finishUpload = callback;
+        return new Writable({
+          write(_chunk, _encoding, done) {
+            done();
+          },
+        });
+      },
+    );
+
+    const firstUpload = service.uploadProfileImage('user-1', validFile);
+    await vi.waitFor(() => {
+      expect(finishUpload).toBeTypeOf('function');
+    });
+
+    await expect(
+      service.uploadProfileImage('user-1', validFile),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    setAvatarState('newer-avatar', 'newer-operation', new Date());
+    finishUpload?.(null, uploadedImage);
+    await expect(firstUpload).rejects.toBeInstanceOf(ConflictException);
+
+    expect(getAvatarPublicId()).toBe('newer-avatar');
+    expect(cleanupJobs.has(uploadedImage.public_id)).toBe(true);
+    expect(updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          avatarUrl: uploadedImage.secure_url,
+          avatarPublicId: uploadedImage.public_id,
+        }),
+      }),
+    );
+  });
+
   it('records an uploaded asset for retry if the profile update fails', async () => {
-    const { service, updateMany, cleanupJobs } = createService();
+    const { service, updateMany, cleanupJobs, updateManyHandler } =
+      createService();
     const databaseError = new Error('Database unavailable');
-    updateMany.mockRejectedValue(databaseError);
+    updateMany.mockImplementation(async (args) => {
+      if (args.data.avatarUrl === uploadedImage.secure_url) {
+        throw databaseError;
+      }
+      return updateManyHandler(args);
+    });
 
     await expect(
       service.uploadProfileImage('user-1', validFile),
@@ -317,9 +461,14 @@ describe('AvatarService', () => {
   });
 
   it('does not delete an uploaded asset that is already referenced by the user', async () => {
-    const { service, updateMany, cleanupJobs } =
+    const { service, updateMany, cleanupJobs, updateManyHandler } =
       createService(uploadedImage.public_id);
-    updateMany.mockRejectedValue(new Error('Database unavailable'));
+    updateMany.mockImplementation(async (args) => {
+      if (args.data.avatarUrl === uploadedImage.secure_url) {
+        throw new Error('Database unavailable');
+      }
+      return updateManyHandler(args);
+    });
 
     await expect(
       service.uploadProfileImage('user-1', validFile),
@@ -330,7 +479,17 @@ describe('AvatarService', () => {
   });
 
   it('clears the profile before cleaning up its stored image', async () => {
-    const { service, updateMany, cleanupJobs, transaction } = createService();
+    const {
+      service,
+      updateMany,
+      cleanupJobs,
+      transaction,
+      isInTransaction,
+    } = createService();
+    cloudinaryMocks.destroy.mockImplementationOnce(async () => {
+      expect(isInTransaction()).toBe(false);
+      return { result: 'ok' };
+    });
 
     await expect(service.deleteProfileImage('user-1')).resolves.toEqual({
       deleted: true,
@@ -340,10 +499,19 @@ describe('AvatarService', () => {
       resource_type: 'image',
       invalidate: true,
     });
-    expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'user-1', avatarPublicId: 'old-avatar' },
-      data: { avatarUrl: null, avatarPublicId: null },
-    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'user-1',
+          avatarPublicId: 'old-avatar',
+        }),
+        data: expect.objectContaining({
+          avatarUrl: null,
+          avatarPublicId: null,
+          avatarOperationId: expect.any(String),
+        }),
+      }),
+    );
     expect(updateMany.mock.invocationCallOrder[0]).toBeLessThan(
       cloudinaryMocks.destroy.mock.invocationCallOrder[0] ?? Infinity,
     );
@@ -359,10 +527,19 @@ describe('AvatarService', () => {
     });
 
     expect(cloudinaryMocks.destroy).not.toHaveBeenCalled();
-    expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'user-1', avatarPublicId: null },
-      data: { avatarUrl: null, avatarPublicId: null },
-    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'user-1',
+          avatarPublicId: null,
+        }),
+        data: expect.objectContaining({
+          avatarUrl: null,
+          avatarPublicId: null,
+          avatarOperationId: null,
+        }),
+      }),
+    );
   });
 
   it('keeps a durable retry job when Cloudinary cannot delete the image', async () => {
@@ -373,7 +550,7 @@ describe('AvatarService', () => {
       service.deleteProfileImage('user-1'),
     ).resolves.toEqual({ deleted: true });
 
-    expect(updateMany).toHaveBeenCalledOnce();
+    expect(updateMany).toHaveBeenCalledTimes(2);
     expect(cleanupJobs.get('old-avatar')).toMatchObject({
       attempts: 1,
       lastError: 'Cloudinary asset deletion failed.',

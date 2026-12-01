@@ -12,7 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { v2 as cloudinary } from 'cloudinary';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { UploadApiResponse } from 'cloudinary';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -21,6 +21,8 @@ const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024;
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 const CLEANUP_INTERVAL_MS = 60_000;
 const CLEANUP_BATCH_SIZE = 25;
+const AVATAR_OPERATION_LEASE_MS = 10 * 60_000;
+const AVATAR_OPERATION_HEARTBEAT_MS = 60_000;
 
 export interface AvatarUploadResponse {
   url: string;
@@ -66,114 +68,123 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     const storage = this.getCloudinary();
     const contentHash = createHash('sha256').update(file.buffer).digest('hex');
     const publicId = `profile-avatars/${userId}/${contentHash}`;
-    let uploadAttempted = false;
-    let response: AvatarUploadResponse | null = null;
+    const operationId = randomUUID();
+    const previousPublicId = await this.claimAvatarOperation(
+      userId,
+      operationId,
+    );
+    const heartbeat = this.startAvatarOperationHeartbeat(
+      userId,
+      operationId,
+    );
+    let uploaded: UploadApiResponse;
     try {
-      const { uploaded, previousPublicId } = await this.prisma.$transaction(
-        async (transaction) => {
-          await this.lockAvatarUpdates(transaction, userId);
-          const user = await transaction.user.findUnique({
-            where: { id: userId },
-            select: { avatarPublicId: true },
-          });
-          if (!user) {
-            throw new NotFoundException('User account was not found.');
-          }
-
-          uploadAttempted = true;
-          const uploaded = await this.uploadToCloudinary(
-            storage,
-            file.buffer,
-            publicId,
-          );
-          const updated = await transaction.user.updateMany({
-            where: { id: userId },
-            data: {
-              avatarUrl: uploaded.secure_url,
-              avatarPublicId: uploaded.public_id,
-            },
-          });
-          if (updated.count !== 1) {
-            throw new NotFoundException('User account was not found.');
-          }
-
-          if (
-            user.avatarPublicId &&
-            user.avatarPublicId !== uploaded.public_id
-          ) {
-            await this.enqueueCleanup(
-              transaction,
-              userId,
-              user.avatarPublicId,
-            );
-          }
-          await transaction.avatarAssetCleanup.deleteMany({
-            where: { publicId: uploaded.public_id },
-          });
-          return { uploaded, previousPublicId: user.avatarPublicId };
-        },
-        { maxWait: 10_000, timeout: 120_000 },
+      uploaded = await this.uploadToCloudinary(
+        storage,
+        file.buffer,
+        publicId,
       );
-      response = { url: uploaded.secure_url, publicId: uploaded.public_id };
-
-      if (
-        previousPublicId &&
-        previousPublicId !== uploaded.public_id
-      ) {
-        await this.processCleanupSafely(userId, previousPublicId);
-      }
     } catch (error) {
-      if (uploadAttempted) {
-        try {
-          await this.prisma.$transaction((transaction) =>
-            this.enqueueCleanup(transaction, userId, publicId),
-          );
-        } catch (cleanupError) {
-          this.logger.error(
-            'Could not record an avatar asset for cleanup.',
-            cleanupError instanceof Error ? cleanupError.stack : undefined,
-          );
-          throw new AggregateError(
-            [error, cleanupError],
-            'Profile image update failed and its uploaded asset could not be queued for cleanup.',
-          );
+      clearInterval(heartbeat);
+      await this.failAvatarUpload(userId, operationId, publicId, error);
+      throw error;
+    } finally {
+      clearInterval(heartbeat);
+    }
+
+    let committed = false;
+    try {
+      committed = await this.prisma.$transaction(async (transaction) => {
+        await this.lockAvatarUpdates(transaction, userId);
+        const user = await transaction.user.findUnique({
+          where: { id: userId },
+          select: { avatarOperationId: true },
+        });
+        if (!user) {
+          await this.enqueueCleanup(transaction, userId, uploaded.public_id);
+          return false;
         }
-      }
+        if (user.avatarOperationId !== operationId) {
+          await this.enqueueCleanup(transaction, userId, uploaded.public_id);
+          return false;
+        }
+
+        const updated = await transaction.user.updateMany({
+          where: { id: userId, avatarOperationId: operationId },
+          data: {
+            avatarUrl: uploaded.secure_url,
+            avatarPublicId: uploaded.public_id,
+            avatarOperationId: null,
+            avatarOperationHeartbeatAt: null,
+          },
+        });
+        if (updated.count !== 1) {
+          await this.enqueueCleanup(transaction, userId, uploaded.public_id);
+          return false;
+        }
+
+        if (previousPublicId && previousPublicId !== uploaded.public_id) {
+          await this.enqueueCleanup(transaction, userId, previousPublicId);
+        }
+        await transaction.avatarAssetCleanup.deleteMany({
+          where: { publicId: uploaded.public_id },
+        });
+        return true;
+      });
+    } catch (error) {
+      await this.failAvatarUpload(userId, operationId, uploaded.public_id, error);
       throw error;
     }
 
-    if (!response) {
-      throw new InternalServerErrorException(
-        'Image storage returned an invalid response.',
+    if (!committed) {
+      throw new ConflictException(
+        'The profile photo operation was superseded. Please try again.',
       );
     }
-    return response;
+
+    if (previousPublicId && previousPublicId !== uploaded.public_id) {
+      await this.processCleanupSafely(userId, previousPublicId);
+    }
+    return { url: uploaded.secure_url, publicId: uploaded.public_id };
   }
 
   async deleteProfileImage(
     userId: string,
   ): Promise<{ deleted: boolean }> {
+    const operationId = randomUUID();
     const previousPublicId = await this.prisma.$transaction(
       async (transaction) => {
         await this.lockAvatarUpdates(transaction, userId);
         const user = await transaction.user.findUnique({
           where: { id: userId },
-          select: { avatarPublicId: true },
+          select: {
+            avatarPublicId: true,
+            avatarOperationId: true,
+            avatarOperationHeartbeatAt: true,
+          },
         });
         if (!user) {
           throw new NotFoundException('User account was not found.');
         }
+        this.assertAvatarOperationAvailable(user);
 
         const cleared = await transaction.user.updateMany({
           where: {
             id: userId,
             avatarPublicId: user.avatarPublicId,
+            avatarOperationId: user.avatarOperationId,
+            avatarOperationHeartbeatAt: user.avatarOperationHeartbeatAt,
           },
-          data: { avatarUrl: null, avatarPublicId: null },
+          data: {
+            avatarUrl: null,
+            avatarPublicId: null,
+            avatarOperationId: user.avatarPublicId ? operationId : null,
+            avatarOperationHeartbeatAt: user.avatarPublicId ? new Date() : null,
+          },
         });
         if (cleared.count !== 1) {
           throw new ConflictException(
-            'The profile photo changed during deletion. Please try again.',
+            'Another profile photo operation is in progress. Please retry.',
           );
         }
 
@@ -189,7 +200,15 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     );
 
     if (previousPublicId) {
-      await this.processCleanupSafely(userId, previousPublicId);
+      const heartbeat = this.startAvatarOperationHeartbeat(
+        userId,
+        operationId,
+      );
+      try {
+        await this.deleteClaimedAsset(userId, previousPublicId, operationId);
+      } finally {
+        clearInterval(heartbeat);
+      }
     }
     return { deleted: previousPublicId !== null };
   }
@@ -274,6 +293,206 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     `;
   }
 
+  private async claimAvatarOperation(
+    userId: string,
+    operationId: string,
+  ): Promise<string | null> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockAvatarUpdates(transaction, userId);
+      const user = await transaction.user.findUnique({
+        where: { id: userId },
+        select: {
+          avatarPublicId: true,
+          avatarOperationId: true,
+          avatarOperationHeartbeatAt: true,
+        },
+      });
+      if (!user) {
+        throw new NotFoundException('User account was not found.');
+      }
+      this.assertAvatarOperationAvailable(user);
+
+      const claimed = await transaction.user.updateMany({
+        where: {
+          id: userId,
+          avatarOperationId: user.avatarOperationId,
+          avatarOperationHeartbeatAt: user.avatarOperationHeartbeatAt,
+        },
+        data: {
+          avatarOperationId: operationId,
+          avatarOperationHeartbeatAt: new Date(),
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new ConflictException(
+          'Another profile photo operation is in progress. Please retry.',
+        );
+      }
+      return user.avatarPublicId;
+    });
+  }
+
+  private assertAvatarOperationAvailable(user: {
+    avatarOperationId: string | null;
+    avatarOperationHeartbeatAt: Date | null;
+  }): void {
+    if (this.hasActiveAvatarOperation(user)) {
+      throw new ConflictException(
+        'Another profile photo operation is in progress. Please retry.',
+      );
+    }
+  }
+
+  private hasActiveAvatarOperation(user: {
+    avatarOperationId: string | null;
+    avatarOperationHeartbeatAt: Date | null;
+  }): boolean {
+    return (
+      user.avatarOperationId !== null &&
+      user.avatarOperationHeartbeatAt !== null &&
+      user.avatarOperationHeartbeatAt.getTime() >
+        Date.now() - AVATAR_OPERATION_LEASE_MS
+    );
+  }
+
+  private startAvatarOperationHeartbeat(
+    userId: string,
+    operationId: string,
+  ): ReturnType<typeof setInterval> {
+    return setInterval(() => {
+      void this.prisma
+        .$transaction(async (transaction) => {
+          await this.lockAvatarUpdates(transaction, userId);
+          await transaction.user.updateMany({
+            where: { id: userId, avatarOperationId: operationId },
+            data: { avatarOperationHeartbeatAt: new Date() },
+          });
+        })
+        .catch((error: unknown) => {
+          this.logger.error(
+            'Could not renew the avatar operation lease.',
+            error instanceof Error ? error.stack : undefined,
+          );
+        });
+    }, AVATAR_OPERATION_HEARTBEAT_MS);
+  }
+
+  private async failAvatarUpload(
+    userId: string,
+    operationId: string,
+    publicId: string,
+    error: unknown,
+  ): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (transaction) => {
+        await this.lockAvatarUpdates(transaction, userId);
+        await this.enqueueCleanup(transaction, userId, publicId);
+        await transaction.user.updateMany({
+          where: { id: userId, avatarOperationId: operationId },
+          data: {
+            avatarOperationId: null,
+            avatarOperationHeartbeatAt: null,
+          },
+        });
+      });
+    } catch (cleanupError) {
+      this.logger.error(
+        'Could not record an avatar asset for cleanup.',
+        cleanupError instanceof Error ? cleanupError.stack : undefined,
+      );
+      throw new AggregateError(
+        [error, cleanupError],
+        'Profile image update failed and its uploaded asset could not be queued for cleanup.',
+      );
+    }
+  }
+
+  private async deleteClaimedAsset(
+    userId: string,
+    publicId: string,
+    operationId: string,
+  ): Promise<void> {
+    let failure: unknown;
+    try {
+      await this.destroyCloudinaryAsset(publicId);
+    } catch (error) {
+      failure = error;
+    }
+
+    await this.completeCleanupJob(userId, publicId, operationId, failure);
+    if (failure) {
+      this.logger.warn('Avatar cleanup deferred; retry scheduled.');
+    }
+  }
+
+  private async destroyCloudinaryAsset(publicId: string): Promise<void> {
+    const result = await this.getCloudinary().uploader.destroy(publicId, {
+      resource_type: 'image',
+      invalidate: true,
+    });
+    if (result.result !== 'ok' && result.result !== 'not found') {
+      throw new Error('Cloudinary did not confirm asset deletion.');
+    }
+  }
+
+  private async completeCleanupJob(
+    userId: string,
+    publicId: string,
+    operationId: string | null,
+    failure: unknown,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (transaction) => {
+      await this.lockAvatarUpdates(transaction, userId);
+      const user = await transaction.user.findUnique({
+        where: { id: userId },
+        select: { avatarPublicId: true, avatarOperationId: true },
+      });
+      if (
+        user &&
+        operationId !== null &&
+        user.avatarOperationId !== operationId
+      ) {
+        return;
+      }
+
+      const job = await transaction.avatarAssetCleanup.findUnique({
+        where: { publicId },
+      });
+      if (job) {
+        const referenced = user?.avatarPublicId === publicId;
+        if (referenced || !failure) {
+          await transaction.avatarAssetCleanup.deleteMany({
+            where: { publicId },
+          });
+        } else {
+          const nextAttempt = job.attempts + 1;
+          const retryDelay = Math.min(
+            24 * 60 * 60 * 1000,
+            60_000 * 2 ** Math.min(nextAttempt - 1, 10),
+          );
+          await transaction.avatarAssetCleanup.update({
+            where: { publicId },
+            data: {
+              attempts: { increment: 1 },
+              nextAttemptAt: new Date(Date.now() + retryDelay),
+              lastError: 'Cloudinary asset deletion failed.',
+            },
+          });
+        }
+      }
+
+      if (user && operationId) {
+        await transaction.user.updateMany({
+          where: { id: userId, avatarOperationId: operationId },
+          data: {
+            avatarOperationId: null,
+            avatarOperationHeartbeatAt: null,
+          },
+        });
+      }
+    });
+  }
+
   private enqueueCleanup(
     transaction: Pick<Prisma.TransactionClient, 'avatarAssetCleanup'>,
     userId: string,
@@ -329,59 +548,77 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     userId: string,
     publicId: string,
   ): Promise<void> {
-    await this.prisma.$transaction(
-      async (transaction) => {
-        await this.lockAvatarUpdates(transaction, userId);
-        const job = await transaction.avatarAssetCleanup.findUnique({
+    const operationId = randomUUID();
+    const claimed = await this.prisma.$transaction(async (transaction) => {
+      await this.lockAvatarUpdates(transaction, userId);
+      const job = await transaction.avatarAssetCleanup.findUnique({
+        where: { publicId },
+      });
+      if (!job) {
+        return null;
+      }
+
+      const user = await transaction.user.findUnique({
+        where: { id: userId },
+        select: {
+          avatarPublicId: true,
+          avatarOperationId: true,
+          avatarOperationHeartbeatAt: true,
+        },
+      });
+      if (user?.avatarPublicId === publicId) {
+        await transaction.avatarAssetCleanup.deleteMany({
           where: { publicId },
         });
-        if (!job) {
-          return;
-        }
-
-        const referenced = await transaction.user.findFirst({
-          where: { avatarPublicId: publicId },
-          select: { id: true },
+        return null;
+      }
+      if (user && this.hasActiveAvatarOperation(user)) {
+        return null;
+      }
+      if (user) {
+        const acquired = await transaction.user.updateMany({
+          where: {
+            id: userId,
+            avatarOperationId: user.avatarOperationId,
+            avatarOperationHeartbeatAt: user.avatarOperationHeartbeatAt,
+          },
+          data: {
+            avatarOperationId: operationId,
+            avatarOperationHeartbeatAt: new Date(),
+          },
         });
-        if (referenced) {
-          await transaction.avatarAssetCleanup.delete({
-            where: { publicId },
-          });
-          return;
+        if (acquired.count !== 1) {
+          return null;
         }
+      }
+      return { hasUser: user !== null };
+    });
+    if (!claimed) {
+      return;
+    }
 
-        try {
-          const result = await this.getCloudinary().uploader.destroy(publicId, {
-            resource_type: 'image',
-            invalidate: true,
-          });
-          if (result.result !== 'ok' && result.result !== 'not found') {
-            throw new Error('Cloudinary did not confirm asset deletion.');
-          }
-          await transaction.avatarAssetCleanup.delete({
-            where: { publicId },
-          });
-        } catch {
-          const nextAttempt = job.attempts + 1;
-          const retryDelay = Math.min(
-            24 * 60 * 60 * 1000,
-            60_000 * 2 ** Math.min(nextAttempt - 1, 10),
-          );
-          await transaction.avatarAssetCleanup.update({
-            where: { publicId },
-            data: {
-              attempts: { increment: 1 },
-              nextAttemptAt: new Date(Date.now() + retryDelay),
-              lastError: 'Cloudinary asset deletion failed.',
-            },
-          });
-          this.logger.warn(
-            `Avatar cleanup deferred; retry ${nextAttempt} scheduled.`,
-          );
-        }
-      },
-      { maxWait: 10_000, timeout: 30_000 },
+    const heartbeat = claimed.hasUser
+      ? this.startAvatarOperationHeartbeat(userId, operationId)
+      : null;
+    let failure: unknown;
+    try {
+      await this.destroyCloudinaryAsset(publicId);
+    } catch (error) {
+      failure = error;
+    } finally {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+      }
+    }
+    await this.completeCleanupJob(
+      userId,
+      publicId,
+      claimed.hasUser ? operationId : null,
+      failure,
     );
+    if (failure) {
+      this.logger.warn('Avatar cleanup deferred; retry scheduled.');
+    }
   }
 
   private uploadToCloudinary(
