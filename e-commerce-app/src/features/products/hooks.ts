@@ -1,16 +1,30 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Product } from '../types';
 import { useCartStore } from '../cart/store';
 import { cartProductsQueryKey } from '../cart/query-keys';
 import { fetchProduct, fetchProducts } from './api';
 import { isConfirmedProductUnavailable } from './product-availability';
+import { useNetworkOnline } from '../lib/network-manager';
+
+export const PRODUCTS_REFRESH_INTERVAL_MS = 60_000;
+
+export function productsQueryOptions(isOnline: boolean) {
+  return queryOptions({
+    queryKey: ['products'] as const,
+    queryFn: ({ signal }) => fetchProducts(signal),
+    staleTime: PRODUCTS_REFRESH_INTERVAL_MS,
+    refetchInterval: isOnline ? PRODUCTS_REFRESH_INTERVAL_MS : false,
+    refetchIntervalInBackground: false,
+  });
+}
 
 export function useProducts() {
-  return useQuery({
-    queryKey: ['products'],
-    queryFn: ({ signal }) => fetchProducts(signal),
-  });
+  return useQuery(productsQueryOptions(useNetworkOnline()));
 }
 
 export async function fetchProductWithAvailability(

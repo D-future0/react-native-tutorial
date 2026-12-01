@@ -29,6 +29,8 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
 ## App features
 
 - Discover, search, and filter products, with individual product details.
+  The active catalog refreshes every 60 seconds while online and in the
+  foreground.
 - Persist a shopping bag on the device and refresh prices and stock in the
   background.
 - Submit orders with server-validated prices and inventory; checkout does not

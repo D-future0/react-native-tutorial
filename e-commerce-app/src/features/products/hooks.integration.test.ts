@@ -1,10 +1,14 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCartStore } from '../cart/store';
 import { ApiError } from '../lib/api-client';
 import type { Product } from '../types';
-import { fetchProduct } from './api';
-import { fetchProductWithAvailability } from './hooks';
+import { fetchProduct, fetchProducts } from './api';
+import {
+  fetchProductWithAvailability,
+  PRODUCTS_REFRESH_INTERVAL_MS,
+  productsQueryOptions,
+} from './hooks';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -17,6 +21,10 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 vi.mock('./api', () => ({
   fetchProduct: vi.fn(),
   fetchProducts: vi.fn(),
+}));
+
+vi.mock('../lib/network-manager', () => ({
+  useNetworkOnline: () => true,
 }));
 
 const product: Product = {
@@ -37,6 +45,7 @@ const anotherProduct: Product = {
 };
 
 const fetchProductMock = vi.mocked(fetchProduct);
+const fetchProductsMock = vi.mocked(fetchProducts);
 
 describe('product availability integration', () => {
   beforeEach(() => {
@@ -82,5 +91,58 @@ describe('product availability integration', () => {
     expect(queryClient.getQueryData(['products', product.id])).toEqual(product);
     expect(useCartStore.getState().items[0]?.available).toBe(false);
     queryClient.clear();
+  });
+
+  it('refreshes the active catalog periodically while online', async () => {
+    vi.useFakeTimers();
+    fetchProductsMock.mockResolvedValue([product]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const observer = new QueryObserver(
+      queryClient,
+      productsQueryOptions(true),
+    );
+    const unsubscribe = observer.subscribe(() => {});
+
+    try {
+      await observer.refetch();
+      expect(fetchProductsMock).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(PRODUCTS_REFRESH_INTERVAL_MS);
+
+      expect(fetchProductsMock).toHaveBeenCalledTimes(2);
+      expect(observer.getCurrentResult().isSuccess).toBe(true);
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not periodically refresh the catalog while offline', async () => {
+    vi.useFakeTimers();
+    fetchProductsMock.mockResolvedValue([product]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const observer = new QueryObserver(
+      queryClient,
+      productsQueryOptions(false),
+    );
+    const unsubscribe = observer.subscribe(() => {});
+
+    try {
+      await observer.refetch();
+      expect(fetchProductsMock).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(PRODUCTS_REFRESH_INTERVAL_MS);
+
+      expect(fetchProductsMock).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+      vi.useRealTimers();
+    }
   });
 });
