@@ -30,6 +30,10 @@ vi.mock('./session', () => ({
   saveSessionTokens: vi.fn(),
 }));
 
+vi.mock('../notifications/push-notification-service', () => ({
+  prepareDeviceDeactivationForLogout: vi.fn(),
+}));
+
 const authResponse: AuthResponse = {
   accessToken: 'new-access-token',
   refreshToken: 'new-refresh-token',

@@ -66,6 +66,49 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   as one SecureStore record on Android/iOS and restored and refreshed on startup.
   Browsers use a single AsyncStorage record because Expo SecureStore is not
   available on web; browser storage is not equivalent to native secure storage.
+- On a physical iOS or Android device, Shoppi offers notification permission
+  after a successful sign-in or registration. Android's default notification
+  channel is created before requesting permission. When permission is granted,
+  the app obtains an Expo push token and upserts it for the authenticated user;
+  startup re-registers the token to reactivate it and update its last-seen time.
+  Tokens are keyed by Expo push token, so signing in as another account on the
+  same device reassigns that device to the new account.
+
+## Push notification setup and contract
+
+Set `EXPO_PUBLIC_EAS_PROJECT_ID` in `.env` to the EAS project ID before building
+or running on a physical device. The example file intentionally leaves it
+blank. Push registration is native-only; Expo Web does not register devices.
+After installing or changing native notification configuration, rebuild the
+development client or app binary.
+
+The app listens for native token-rotation events and reacquires the Expo token
+before syncing it. At logout, it saves a device-specific deactivation secret
+before clearing the local registration. It attempts authenticated deactivation
+immediately; if offline, a background worker retries the secret-based request
+on reconnect or the next app start. Authentication state is cleared locally
+without waiting for server requests. Native registration details and pending
+revocation secrets use SecureStore. On web, AsyncStorage is used and does not
+provide equivalent security guarantees.
+
+The versioned notification data contract routes supported events to
+allowlisted in-app destinations; it does not accept arbitrary URLs:
+
+```json
+{
+  "version": 1,
+  "type": "order.status_changed",
+  "orderId": "order-id",
+  "status": "shipped"
+}
+```
+
+Order updates open order history with the order ID as `focusOrderId`.
+Back-in-stock events use `{ "version": 1, "type": "product.back_in_stock",
+"productId": "product-id" }` and open that product's detail screen. Unknown
+versions and event types are ignored. The app-side contract and registration
+lifecycle are implemented; a backend notification sender and delivery schedule
+are not part of this stage.
 
 ## Lifecycle, session recovery, and privacy
 

@@ -47,6 +47,29 @@ export type OrderCreateInput = z.infer<typeof orderCreateSchema>;
 export const orderIdSchema = z.string().trim().min(1);
 export const idempotencyKeySchema = z.string().uuid();
 
+export const devicePushRegistrationSchema = z
+  .object({
+    expoPushToken: z.string().trim().min(1).max(512),
+    platform: z.enum(['ios', 'android']),
+  })
+  .strict();
+export type DevicePushRegistrationInput = z.infer<
+  typeof devicePushRegistrationSchema
+>;
+export const devicePushDeactivationSchema = z
+  .object({
+    registrationId: z.string().trim().min(1).max(128),
+    revocationSecret: z.string().min(32).max(128),
+  })
+  .strict();
+export type DevicePushDeactivationInput = z.infer<
+  typeof devicePushDeactivationSchema
+>;
+export const devicePushLogoutSchema = z
+  .object({ expoPushToken: z.string().trim().min(1).max(512) })
+  .strict();
+export type DevicePushLogoutInput = z.infer<typeof devicePushLogoutSchema>;
+
 export interface Product {
   id: string;
   [key: string]: unknown;

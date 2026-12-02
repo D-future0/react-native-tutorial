@@ -170,6 +170,64 @@ including when it is an already-rotated token. Access tokens remain valid until
 their one-hour expiry. Send the access token as
 `Authorization: Bearer <accessToken>` to access `/auth/me` and the order endpoints.
 
+### Push device registrations
+
+Apply the Prisma migration before using these endpoints:
+
+```bash
+pnpm exec prisma migrate deploy
+```
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/notifications/devices` | Register or reactivate a device (Bearer token required) |
+| `DELETE` | `/api/notifications/devices` | Deactivate the signed-in user's device (Bearer token required) |
+| `POST` | `/api/notifications/devices/deactivate` | Deactivate a queued registration using its device secret |
+
+Register with an Expo push token and `ios` or `android` platform:
+
+```json
+{
+  "expoPushToken": "ExponentPushToken[example]",
+  "platform": "ios"
+}
+```
+
+The response contains `registrationId` and a one-time `revocationSecret`.
+Store the secret securely on the device; the database stores only its SHA-256
+hash. The Expo push token is unique, and registration upserts by that token,
+reactivates it, updates `lastSeenAt`, and assigns it to the currently
+authenticated user. This supports multiple device tokens per user and ensures
+that a device reassigned to another account no longer belongs to the previous
+user.
+
+Authenticated logout sends `DELETE` with
+`{ "expoPushToken": "ExponentPushToken[example]" }`. Offline logout recovery
+uses `POST /api/notifications/devices/deactivate` with the returned
+`registrationId` and `revocationSecret`. The endpoint accepts no user token;
+the secret is validated against its hash and rotated on registration or
+deactivation. A stale secret cannot deactivate a token after it has been
+reassigned. Both deactivation paths unlink the user and mark the registration
+inactive.
+
+The app's version-1 event payloads are:
+
+```json
+{
+  "version": 1,
+  "type": "order.status_changed",
+  "orderId": "order-id",
+  "status": "shipped"
+}
+```
+
+The other supported event is
+`{ "version": 1, "type": "product.back_in_stock", "productId": "product-id" }`.
+Order events target order history; product events target product detail.
+Payload validation and in-app destinations are defined by the app contract.
+Push delivery, event production, and notification scheduling are not currently
+implemented by the backend.
+
 ### Profile images
 
 | Method | Path | Description |

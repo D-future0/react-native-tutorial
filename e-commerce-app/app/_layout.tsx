@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { Stack } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusBar, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ErrorState from '../src/components/ErrorState';
@@ -17,6 +17,10 @@ import { installForegroundRecovery } from '../src/features/lib/foreground-recove
 import { installAppSwitcherProtection } from '../src/features/lib/sensitive-screen-protection';
 import { queryClient } from '../src/features/lib/query-client';
 import { installNetworkManager } from '../src/features/lib/network-manager';
+import {
+  installPushNotificationLifecycle,
+  registerDeviceOnAuthenticatedStartup,
+} from '../src/features/notifications/push-notification-service';
 import {
   isPersistableProductQuery,
   PRODUCT_QUERY_CACHE_KEY,
@@ -33,11 +37,13 @@ const productQueryPersister = createAsyncStoragePersister({
 
 export default function RootLayout() {
   const isHydrated = useAuthStore((state) => state.isHydrated);
+  const accessToken = useAuthStore((state) => state.accessToken);
   const setAccessToken = useAuthStore((state) => state.setAccessToken);
   const setHydrated = useAuthStore((state) => state.setHydrated);
   const loadTheme = usePreferencesStore((state) => state.loadTheme);
   const themePreference = usePreferencesStore((state) => state.theme);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const startupRegistrationStarted = useRef(false);
 
   const restoreSession = useCallback(async () => {
     setHydrated(false);
@@ -68,6 +74,28 @@ export default function RootLayout() {
   }, [restoreSession]);
 
   useEffect(() => installAppSwitcherProtection(), []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    return installPushNotificationLifecycle();
+  }, [isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated || !accessToken) {
+      if (!accessToken) startupRegistrationStarted.current = false;
+      return;
+    }
+    if (startupRegistrationStarted.current) return;
+    startupRegistrationStarted.current = true;
+    void registerDeviceOnAuthenticatedStartup(accessToken).catch(
+      (error: unknown) => {
+        console.error(
+          'Could not verify push registration for the signed-in device.',
+          error,
+        );
+      },
+    );
+  }, [accessToken, isHydrated]);
 
   return (
     <SafeAreaProvider>

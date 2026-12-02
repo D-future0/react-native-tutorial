@@ -44,6 +44,7 @@ import {
   uploadProfileImage,
 } from '../../src/features/media/image-upload';
 import { processProfileImage } from '../../src/features/media/image-processor';
+import { requestNotificationPermissionAfterLogin } from '../../src/features/notifications/push-notification-service';
 import {
   stageProfileImage,
   type ProfileImageState,
@@ -122,7 +123,17 @@ export default function ProfileScreen() {
         mode === 'register'
           ? register(result.data.email, result.data.password)
           : login(result.data.email, result.data.password);
-      await establishSession(authRequest);
+      const authResponse = await authRequest;
+      await establishSession(Promise.resolve(authResponse));
+      void requestNotificationPermissionAfterLogin(
+        authResponse.accessToken,
+        authResponse.user.id,
+      ).catch((error: unknown) => {
+        console.error(
+          'Could not register this device for push notifications.',
+          error,
+        );
+      });
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       setPassword('');
       setConfirmPassword('');

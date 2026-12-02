@@ -10,6 +10,7 @@ import {
   removeSessionTokens,
   saveSessionTokens,
 } from './session';
+import { prepareDeviceDeactivationForLogout } from '../notifications/push-notification-service';
 import type { AuthResponse } from '../types';
 
 let refreshInFlight: {
@@ -283,18 +284,28 @@ async function clearFailedSession(
 }
 
 export async function logoutSession(): Promise<void> {
+  const accessToken = useAuthStore.getState().accessToken;
   sessionGeneration += 1;
   logoutOperations += 1;
   useAuthStore.getState().setAccessToken(null);
 
-  let tokens: Awaited<ReturnType<typeof getSessionTokens>> | null = null;
-  let storageError: unknown;
-  let revocationError: unknown;
-
   try {
-    await withTokenStorage(async () => {
+    await prepareDeviceDeactivationForLogout(accessToken);
+  } catch (error) {
+    console.error(
+      'Could not prepare push-device deactivation before logout.',
+      error,
+    );
+  }
+
+  let storageError: unknown;
+  let tokens: Awaited<ReturnType<typeof getSessionTokens>> | null;
+  try {
+    tokens = await withTokenStorage(async () => {
+      let storedTokens: Awaited<ReturnType<typeof getSessionTokens>> | null =
+        null;
       try {
-        tokens = await getSessionTokens();
+        storedTokens = await getSessionTokens();
       } catch (error) {
         storageError = error;
       }
@@ -307,25 +318,22 @@ export async function logoutSession(): Promise<void> {
         useAuthStore.getState().setAccessToken(null);
       }
 
-      if (tokens?.refreshToken) {
-        try {
-          await revokeSession(tokens.refreshToken);
-        } catch (error) {
-          revocationError = error;
-        }
-      }
+      return storedTokens;
     });
   } finally {
     logoutOperations -= 1;
   }
 
-  if (storageError) throw storageError;
-  if (revocationError) {
-    throw new Error(
-      'You were signed out on this device, but the server could not revoke the session.',
-      { cause: revocationError },
-    );
+  if (tokens?.refreshToken) {
+    void revokeSession(tokens.refreshToken).catch((error: unknown) => {
+      console.error(
+        'You were signed out on this device, but the server could not revoke the session.',
+        error,
+      );
+    });
   }
+
+  if (storageError) throw storageError;
 }
 
 export function installSessionRefresh(): void {

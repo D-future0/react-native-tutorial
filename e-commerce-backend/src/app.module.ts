@@ -13,6 +13,8 @@ import { PrismaService } from './prisma/prisma.service.js';
 import { ProductsService } from './products/products.service.js';
 import { UsersController } from './users/users.controller.js';
 import { AvatarService } from './users/avatar.service.js';
+import { NotificationsController } from './notifications/notifications.controller.js';
+import { NotificationsService } from './notifications/notifications.service.js';
 
 @Module({
   imports: [
@@ -43,6 +45,7 @@ import { AvatarService } from './users/avatar.service.js';
     ProductsController,
     OrdersController,
     UsersController,
+    NotificationsController,
   ],
   providers: [
     AppService,
@@ -52,6 +55,7 @@ import { AvatarService } from './users/avatar.service.js';
     PrismaService,
     ProductsService,
     AvatarService,
+    NotificationsService,
   ],
 })
 export class AppModule {}

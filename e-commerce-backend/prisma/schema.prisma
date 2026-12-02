@@ -57,8 +57,24 @@ model User {
   orderIdempotencies         OrderIdempotency[]
   refreshTokens              RefreshToken[]
   sessions                   Session[]
+  devicePushTokens           DevicePushToken[]
 
   @@index([avatarPublicId])
+}
+
+model DevicePushToken {
+  id                    String    @id @default(cuid())
+  userId                String?
+  user                  User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  expoPushToken         String    @unique
+  platform              String
+  isActive              Boolean   @default(true)
+  revocationSecretHash  String
+  lastSeenAt            DateTime  @default(now())
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId, isActive])
 }
 
 model Session {

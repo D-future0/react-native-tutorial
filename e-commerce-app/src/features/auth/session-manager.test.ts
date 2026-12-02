@@ -6,6 +6,7 @@ import {
   refreshSession,
   revokeSession,
 } from './api';
+import { prepareDeviceDeactivationForLogout } from '../notifications/push-notification-service';
 import {
   getSessionTokens,
   removeSessionTokens,
@@ -45,6 +46,10 @@ vi.mock('./session', () => ({
   saveSessionTokens: vi.fn(),
 }));
 
+vi.mock('../notifications/push-notification-service', () => ({
+  prepareDeviceDeactivationForLogout: vi.fn(),
+}));
+
 const user: User = {
   id: 'user-1',
   email: 'customer@example.com',
@@ -65,6 +70,9 @@ const revokeMock = vi.mocked(revokeSession);
 const getTokensMock = vi.mocked(getSessionTokens);
 const removeTokensMock = vi.mocked(removeSessionTokens);
 const saveTokensMock = vi.mocked(saveSessionTokens);
+const prepareDeviceDeactivationMock = vi.mocked(
+  prepareDeviceDeactivationForLogout,
+);
 
 describe('auth session lifecycle', () => {
   beforeEach(() => {
@@ -77,6 +85,7 @@ describe('auth session lifecycle', () => {
     fetchUserMock.mockResolvedValue(user);
     refreshMock.mockResolvedValue(authResponse);
     revokeMock.mockResolvedValue();
+    prepareDeviceDeactivationMock.mockResolvedValue();
     removeTokensMock.mockResolvedValue();
     saveTokensMock.mockResolvedValue();
   });
@@ -337,9 +346,47 @@ describe('auth session lifecycle', () => {
 
     await logoutSession();
 
+    expect(prepareDeviceDeactivationMock).toHaveBeenCalledWith(
+      'stored-access-token',
+    );
     expect(removeTokensMock).toHaveBeenCalledOnce();
     expect(revokeMock).toHaveBeenCalledWith('stored-refresh-token');
     expect(useAuthStore.getState().accessToken).toBeNull();
+  });
+
+  it('does not wait for server revocation before completing local logout', async () => {
+    let resolveRevocation!: () => void;
+    revokeMock.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveRevocation = resolve;
+      }),
+    );
+    useAuthStore.getState().setAccessToken('stored-access-token');
+
+    await logoutSession();
+
+    expect(removeTokensMock).toHaveBeenCalledOnce();
+    expect(revokeMock).toHaveBeenCalledWith('stored-refresh-token');
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    resolveRevocation();
+  });
+
+  it('still clears local authentication if push deactivation queueing fails', async () => {
+    prepareDeviceDeactivationMock.mockRejectedValue(
+      new Error('Secure storage unavailable'),
+    );
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    useAuthStore.getState().setAccessToken('stored-access-token');
+
+    await logoutSession();
+
+    expect(removeTokensMock).toHaveBeenCalledOnce();
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(consoleError).toHaveBeenCalledWith(
+      'Could not prepare push-device deactivation before logout.',
+      expect.any(Error),
+    );
+    consoleError.mockRestore();
   });
 
   it('clears in-memory authentication even when logout storage fails', async () => {
