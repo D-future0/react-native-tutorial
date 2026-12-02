@@ -170,7 +170,7 @@ export default function DiscoverScreen() {
               </View>
               <Text style={styles.heroTitle}>A little more{'\n'}thoughtful.</Text>
               <Text style={styles.heroCopy}>
-                Useful things, good-looking things, things you’ll keep.
+                Useful things, good looking things, things you’ll keep.
               </Text>
               <View style={styles.heroFoot}>
                 <Text style={styles.heroFootText}>Shop quality, not quantity</Text>
