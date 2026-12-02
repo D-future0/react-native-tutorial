@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api-client';
 import {
@@ -31,10 +31,11 @@ vi.mock('../cart/store', () => ({
 function createForegroundEvent(
   backgroundDurationMs: number,
 ): Extract<AppLifecycleEvent, { type: 'foreground' }> {
+  const foregroundedAt = Date.now();
   return {
     type: 'foreground',
-    backgroundedAt: 1_000,
-    foregroundedAt: 1_000 + backgroundDurationMs,
+    backgroundedAt: foregroundedAt - backgroundDurationMs,
+    foregroundedAt,
     backgroundDurationMs,
   };
 }
@@ -176,25 +177,32 @@ describe('foreground recovery', () => {
     await Promise.all([firstRecovery, secondRecovery]);
   });
 
-  it('does not invalidate a cart query that is already in flight', async () => {
+  it('waits for an in-flight cart request that completes after foregrounding', async () => {
     const harness = createHarness();
     queryClients.push(harness.queryClient);
     let resolveFetch!: (data: { id: string }[]) => void;
-    const pendingFetch = harness.queryClient.fetchQuery({
+    const observer = new QueryObserver(harness.queryClient, {
       queryKey: cartProductsQueryKey,
       queryFn: () =>
         new Promise<{ id: string }[]>((resolve) => {
           resolveFetch = resolve;
         }),
     });
+    const unsubscribe = observer.subscribe(() => {});
+    await vi.waitFor(() => expect(resolveFetch).toBeTypeOf('function'));
+    const foregroundedAt = Date.now();
 
-    await harness.recover(createForegroundEvent(30_000));
+    const recovery = harness.recover(createForegroundEvent(30_000));
+    resolveFetch([{ id: 'fresh-cart-product' }]);
+    await recovery;
 
     expect(
       harness.queryClient.getQueryState(cartProductsQueryKey)?.isInvalidated,
     ).toBe(false);
-    resolveFetch([{ id: 'fresh-cart-product' }]);
-    await pendingFetch;
+    expect(
+      harness.queryClient.getQueryState(cartProductsQueryKey)?.dataUpdatedAt,
+    ).toBeGreaterThanOrEqual(foregroundedAt);
+    unsubscribe();
   });
 
   it('continues public cart reconciliation if session validation returns 401', async () => {

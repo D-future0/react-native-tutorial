@@ -23,6 +23,24 @@ function createScreenCapture() {
 }
 
 describe('sensitive screen protection', () => {
+  it('prevents iOS screenshots and recordings while a route is focused and releases on blur', async () => {
+    const screenCapture = createScreenCapture();
+    const protection = createScreenProtectionManager('ios', screenCapture);
+    const release = protection.acquireScreenProtection('checkout');
+
+    await vi.waitFor(() =>
+      expect(screenCapture.preventScreenCaptureAsync).toHaveBeenCalledWith(
+        'checkout',
+      ),
+    );
+    release();
+    await vi.waitFor(() =>
+      expect(screenCapture.allowScreenCaptureAsync).toHaveBeenCalledWith(
+        'checkout',
+      ),
+    );
+  });
+
   it('enables native capture prevention while a sensitive screen is focused', async () => {
     const screenCapture = createScreenCapture();
     const protection = createScreenProtectionManager(

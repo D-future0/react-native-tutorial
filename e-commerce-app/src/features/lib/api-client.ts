@@ -2,6 +2,7 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'DELETE';
   body?: unknown;
   token?: string | null;
+  idempotencyKey?: string;
   signal?: AbortSignal;
   refreshOnUnauthorized?: boolean;
 }
@@ -107,6 +108,9 @@ function createHeaders(options: RequestOptions): Record<string, string> {
   }
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`;
+  }
+  if (options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
   }
   return headers;
 }

@@ -29,14 +29,20 @@ export function useCreateOrder() {
   return useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: (input: CreateOrderInput) => {
+    mutationFn: ({
+      input,
+      idempotencyKey,
+    }: {
+      input: CreateOrderInput;
+      idempotencyKey: string;
+    }) => {
       if (!onlineManager.isOnline()) {
         throw new Error('You are offline. Orders are not queued for later.');
       }
       if (!accessToken) {
         throw new Error('Sign in before placing an order.');
       }
-      return createOrder(accessToken, input);
+      return createOrder(accessToken, input, idempotencyKey);
     },
     onSuccess: async () => {
       await Promise.all([

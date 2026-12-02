@@ -1,4 +1,5 @@
 import { router } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
   FlatList,
@@ -64,10 +65,10 @@ export default function DiscoverScreen() {
   }, [category, products, search]);
   const dataStatus = !products || isRefetchError
     ? null
-    : isFetching
-      ? 'Refreshing saved products…'
-      : !isOnline
-        ? 'You are Offline - showing saved products. Stock may have changed.'
+    : !isOnline
+      ? 'You are Offline - showing saved products. Stock may have changed.'
+      : isFetching
+        ? null
         : isStale
           ? 'Showing saved products that may be out of date.'
           : null;
@@ -133,7 +134,18 @@ export default function DiscoverScreen() {
               </View>
             ) : null}
             {dataStatus ? (
-              <View accessibilityLiveRegion="polite" style={styles.dataStatus}>
+              <View
+                accessible
+                accessibilityLabel={dataStatus}
+                accessibilityLiveRegion="polite"
+                style={styles.dataStatus}
+              >
+                <Feather
+                  name={isOnline ? 'info' : 'wifi-off'}
+                  size={15}
+                  accessible={false}
+                  color={isOnline ? theme.colors.muted : theme.colors.primary}
+                />
                 <Text style={styles.dataStatusText}>{dataStatus}</Text>
               </View>
             ) : null}
@@ -144,10 +156,11 @@ export default function DiscoverScreen() {
               </View>
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel="Open your bag"
                 onPress={() => router.push('/(tabs)/cart')}
                 style={styles.bagButton}
               >
-                <Text style={styles.bagGlyph}>▢</Text>
+                <Feather name="shopping-bag" size={20} color={theme.colors.ink} />
               </Pressable>
             </View>
 
@@ -166,7 +179,12 @@ export default function DiscoverScreen() {
             </View>
 
             <View style={styles.searchBox}>
-              <Text style={styles.searchIcon}>⌕</Text>
+              <Feather
+                name="search"
+                size={18}
+                color={theme.colors.muted}
+                accessibilityElementsHidden
+              />
               <TextInput
                 accessibilityLabel="Search products"
                 value={search}
@@ -219,7 +237,7 @@ export default function DiscoverScreen() {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyMark}>⌕</Text>
+            <Feather name="search" size={26} color={theme.colors.primary} />
             <Text style={styles.emptyTitle}>No finds just yet</Text>
             <Text style={styles.emptyCopy}>Try another search or choose a different edit.</Text>
           </View>
@@ -254,7 +272,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bagGlyph: { color: theme.colors.ink, fontSize: 21 },
   hero: {
     overflow: 'hidden',
     minHeight: 222,
@@ -287,7 +304,6 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.pill,
     backgroundColor: theme.colors.surface,
   },
-  searchIcon: { marginRight: 9, color: theme.colors.primary, fontSize: 24 },
   searchInput: { flex: 1, paddingVertical: 12, color: theme.colors.ink, fontSize: 14 },
   clearSearch: { paddingHorizontal: 6, color: theme.colors.muted, fontSize: 22 },
   sectionHeading: {
@@ -311,7 +327,6 @@ const styles = StyleSheet.create({
   categoryTextSelected: { color: '#FFFFFF' },
   gridRow: { gap: 12, marginBottom: 12 },
   empty: { alignItems: 'center', paddingHorizontal: 24, paddingVertical: 48 },
-  emptyMark: { color: theme.colors.primary, fontSize: 30 },
   emptyTitle: { marginTop: 8, color: theme.colors.ink, fontSize: 17, fontWeight: '700' },
   emptyCopy: { marginTop: 5, color: theme.colors.muted, fontSize: 13, textAlign: 'center' },
   refreshWarning: {
@@ -328,6 +343,9 @@ const styles = StyleSheet.create({
   dataStatus: {
     marginBottom: 12,
     padding: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     borderRadius: theme.radius.small,
     backgroundColor: '#EFEEE7',
   },

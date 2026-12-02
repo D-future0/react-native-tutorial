@@ -11,10 +11,12 @@ export function fetchOrders(
 export function createOrder(
   token: string,
   input: CreateOrderInput,
+  idempotencyKey: string,
 ): Promise<Order> {
   return apiRequest<Order>('/orders', {
     method: 'POST',
     body: input,
     token,
+    idempotencyKey,
   });
 }

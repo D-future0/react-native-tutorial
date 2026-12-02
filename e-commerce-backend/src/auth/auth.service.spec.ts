@@ -42,10 +42,15 @@ function createService(revokedAt: Date | null = null) {
     },
   };
   const userCreate = vi.fn().mockResolvedValue(user);
+  let transactionOptions: { maxWait?: number } | undefined;
   const prisma = {
     user: { create: userCreate },
     $transaction: vi.fn(
-      async (callback: (tx: typeof transaction) => Promise<unknown>) => {
+      async (
+        callback: (tx: typeof transaction) => Promise<unknown>,
+        options?: { maxWait?: number },
+      ) => {
+        transactionOptions = options;
         const result = await callback(transaction);
         transactionFinished = true;
         return result;
@@ -60,6 +65,9 @@ function createService(revokedAt: Date | null = null) {
     service: new AuthService(prisma, jwt as never),
     prisma,
     transaction,
+    get transactionOptions() {
+      return transactionOptions;
+    },
     get transactionFinished() {
       return transactionFinished;
     },
@@ -86,10 +94,12 @@ describe('AuthService refresh-token sessions', () => {
   });
 
   it('keeps rotated refresh tokens in the same session family', async () => {
-    const { service, transaction } = createService();
+    const context = createService();
+    const { service, transaction } = context;
 
     await service.refresh('old-refresh-token');
 
+    expect(context.transactionOptions).toEqual({ maxWait: 10_000 });
     expect(transaction.refreshToken.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'refresh-token-1',

@@ -1,4 +1,5 @@
 import { router } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
 import { useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -64,7 +65,13 @@ export default function CartScreen() {
 
       {items.length === 0 ? (
         <EmptyState
-          mark="▢"
+          icon={
+            <Feather
+              name="shopping-bag"
+              size={26}
+              color={theme.colors.primary}
+            />
+          }
           title="Your bag is taking a breather"
           description="When something catches your eye, add it here and it’ll be waiting for you."
           action={

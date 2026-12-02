@@ -99,16 +99,22 @@ Product records include `id`, `name`, `description`, `priceCents`,
 | `GET` | `/orders/:id` | Get an order by ID |
 
 All order endpoints require `Authorization: Bearer <accessToken>` and only
-return orders belonging to that user. Orders created before user ownership was
-added remain unassigned and are not exposed through these endpoints. Create an
-order by sending product IDs, positive integer quantities, the expected total in
-cents, and a non-empty delivery address of up to 500 characters. Product names,
-images, and prices are loaded from the database; client-supplied price fields
-are rejected. The backend calculates the total in integer cents and atomically
-decrements inventory with the order insert. It returns `409 Conflict` if stock
-or the expected total changed. The delivery address is validated and saved with
-the order; it is customer-provided information, not verified proof of delivery.
-Review the refreshed cart and submit again after a conflict.
+return orders belonging to that user. `POST /orders` also requires a UUID in
+the `Idempotency-Key` header. The key is scoped to the authenticated user and
+the request payload: retries with the same key and payload return the original
+order without decrementing inventory again; reusing a key with a different
+payload returns `409 Conflict`. Idempotency is committed atomically with order
+creation and retained until the user is deleted. Orders created before user
+ownership was added remain unassigned and are not exposed through these
+endpoints. Create an order by sending product IDs, positive integer quantities,
+the expected total in cents, and a non-empty delivery address of up to 500
+characters. Product names, images, and prices are loaded from the database;
+client-supplied price fields are rejected. The backend calculates the total in
+integer cents and atomically decrements inventory with the order insert. It
+returns `409 Conflict` if stock or the expected total changed. The delivery
+address is validated and saved with the order; it is customer-provided
+information, not verified proof of delivery. Review the refreshed cart and
+submit again after a conflict.
 
 ```json
 {
@@ -117,6 +123,9 @@ Review the refreshed cart and submit again after a conflict.
   "deliveryAddress": "12 Market Street, San Francisco"
 }
 ```
+
+Include a fresh key for a new intentional order. Retain the same key when
+retrying a request whose outcome is unknown.
 
 ### Authentication
 

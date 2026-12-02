@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
 import {
   Pressable,
   ScrollView,
@@ -84,19 +85,28 @@ export default function ProductDetailScreen() {
 
   const outOfStock = product.stockQuantity <= 0;
   const stockLimitReached = quantityInCart >= product.stockQuantity;
+  const cacheNoticeText = !isOnline
+    ? 'Offline—showing saved details. Stock may have changed.'
+    : 'Showing saved details that may be out of date.';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <View style={styles.backRow}>
-        <Pressable onPress={() => router.back()} accessibilityRole="button">
-          <Text style={styles.backText}>‹  Back to shop</Text>
+        <Pressable
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          style={styles.backButton}
+        >
+          <Feather name="arrow-left" size={16} color={theme.colors.ink} />
+          <Text style={styles.backText}>Back to shop</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Open your bag"
           onPress={() => router.push('/(tabs)/cart')}
           style={styles.bagButton}
         >
-          <Text style={styles.bagText}>▢</Text>
+          <Feather name="shopping-bag" size={20} color={theme.colors.ink} />
         </Pressable>
       </View>
       <ScrollView contentContainerStyle={styles.content}>
@@ -120,14 +130,21 @@ export default function ProductDetailScreen() {
               ? 'Out of stock'
               : `${product.stockQuantity} available`}
         </Text>
-        {!isRefetchError && (isFetching || isStale || !isOnline) ? (
-          <View accessibilityLiveRegion="polite" style={styles.cacheNotice}>
+        {!isRefetchError && (!isOnline || (isStale && !isFetching)) ? (
+          <View
+            accessible
+            accessibilityLabel={cacheNoticeText}
+            accessibilityLiveRegion="polite"
+            style={styles.cacheNotice}
+          >
+            <Feather
+              name={isOnline ? 'info' : 'wifi-off'}
+              size={15}
+              accessible={false}
+              color={isOnline ? theme.colors.muted : theme.colors.primary}
+            />
             <Text style={styles.cacheNoticeText}>
-              {isFetching
-                ? 'Refreshing saved product details…'
-                : !isOnline
-                  ? 'Offline—showing saved details. Stock may have changed.'
-                  : 'Showing saved details that may be out of date.'}
+              {cacheNoticeText}
             </Text>
           </View>
         ) : null}
@@ -203,6 +220,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  backButton: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   backText: { color: theme.colors.ink, fontSize: 14, fontWeight: '600' },
   bagButton: {
     width: 40,
@@ -212,7 +230,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bagText: { color: theme.colors.ink, fontSize: 20 },
   content: { paddingHorizontal: 20, paddingBottom: 22 },
   image: {
     width: '100%',
@@ -246,6 +263,9 @@ const styles = StyleSheet.create({
   cacheNotice: {
     marginTop: 12,
     padding: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     borderRadius: theme.radius.small,
     backgroundColor: '#EFEEE7',
   },

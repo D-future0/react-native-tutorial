@@ -53,9 +53,10 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   not queued or automatically retried; reconnect and explicitly submit after
   reviewing current prices and stock. Stock conflicts refresh the saved bag
   data before another attempt.
-- Before production deployment, implement server-side order idempotency keys
-  and an order-status recovery flow so interrupted submissions can be
-  reconciled safely before retrying.
+- Order submissions send a server-enforced idempotency key. A retry of the same
+  request while checkout remains open reuses the key, so an ambiguous response
+  cannot create a duplicate order. Order-status recovery after app termination
+  remains a production requirement before customer checkout.
 - Register and sign in with the backend. The access/refresh token pair is stored
   as one SecureStore record on Android/iOS and restored and refreshed on startup.
   Browsers use a single AsyncStorage record because Expo SecureStore is not
@@ -110,9 +111,10 @@ npx tsc --noEmit
   a stock reduction; removed or unavailable items must not be orderable.
 - Attempt checkout offline and verify it is disabled and no order is submitted
   or queued. Reconnect, review refreshed prices and quantities, then submit.
-- Double-tap checkout and verify only one request is sent. If a network failure
-  occurs after submission, verify the server order before manually retrying:
-  the online-only flow does not persist offline orders or provide server-side
-  idempotency for ambiguous responses.
-- Treat server-side idempotency keys and order-status recovery as production
-  requirements before enabling customer checkout.
+- Double-tap checkout and verify only one request is sent. Simulate a lost
+  response while checkout remains open, retry, and verify the same idempotency
+  key returns the original order without decrementing stock twice.
+- If the app is terminated after an ambiguous submission, verify whether the
+  order exists before starting a new checkout. The client does not persist the
+  pending key across app termination; an order-status recovery flow remains a
+  production requirement.

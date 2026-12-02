@@ -2,10 +2,10 @@ import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
 import { ZodType, z } from 'zod';
 
 @Injectable()
-export class ZodValidationPipe implements PipeTransform {
-  constructor(private readonly schema: ZodType) {}
+export class ZodValidationPipe<T = unknown> implements PipeTransform {
+  constructor(private readonly schema: ZodType<T>) {}
 
-  transform(value: unknown): unknown {
+  transform(value: unknown): T {
     const result = this.schema.safeParse(value);
 
     if (!result.success) {
@@ -45,6 +45,7 @@ export const orderCreateSchema = z
   .strict();
 export type OrderCreateInput = z.infer<typeof orderCreateSchema>;
 export const orderIdSchema = z.string().trim().min(1);
+export const idempotencyKeySchema = z.string().uuid();
 
 export interface Product {
   id: string;

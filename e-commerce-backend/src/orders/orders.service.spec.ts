@@ -1,4 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import {
   orderCreateSchema,
@@ -13,38 +14,75 @@ const product = {
   stockQuantity: 20,
   imageUrl: 'https://example.com/product.jpg',
 };
+const idempotencyKey = '48d7b05e-9543-4f54-b31f-20be1e842a00';
 
 function createService(products = [product], stockUpdateCount = 1) {
   const orderFindMany = vi.fn().mockResolvedValue([]);
   const orderFindFirst = vi.fn().mockResolvedValue(null);
+  let savedIdempotency: {
+    userId: string;
+    key: string;
+    requestHash: string;
+    orderId: string | null;
+  } | null = null;
+  let createdOrder: {
+    id: string;
+    items: string;
+    totalCents: number;
+    deliveryAddress: string | null;
+    userId: string;
+  } | null = null;
+  const idempotencyFindUnique = vi
+    .fn()
+    .mockImplementation(async () => savedIdempotency);
   const transaction = {
     product: {
       findMany: vi.fn().mockResolvedValue(products),
       updateMany: vi.fn().mockResolvedValue({ count: stockUpdateCount }),
     },
     order: {
-      create: vi.fn().mockImplementation(async ({ data }) => ({
-        id: 'order-1',
-        ...data,
-      })),
+      create: vi.fn().mockImplementation(async ({ data }) => {
+        createdOrder = { id: 'order-1', ...data };
+        return createdOrder;
+      }),
+      findUnique: vi.fn().mockImplementation(async () => createdOrder),
+    },
+    orderIdempotency: {
+      findUnique: idempotencyFindUnique,
+      create: vi.fn().mockImplementation(async ({ data }) => {
+        savedIdempotency = { ...data, orderId: null };
+        return savedIdempotency;
+      }),
+      update: vi.fn().mockImplementation(async ({ data }) => {
+        if (savedIdempotency) {
+          savedIdempotency = { ...savedIdempotency, ...data };
+        }
+        return savedIdempotency;
+      }),
     },
   };
+  const transactionMock = vi.fn(
+    (callback: (transaction: typeof transaction) => Promise<unknown>) =>
+      callback(transaction),
+  );
   const prisma = {
     order: {
       findMany: orderFindMany,
       findFirst: orderFindFirst,
+      findUnique: vi.fn().mockImplementation(async () => createdOrder),
     },
-    $transaction: vi.fn(
-      (callback: (transaction: typeof transaction) => Promise<unknown>) =>
-        callback(transaction),
-    ),
+    orderIdempotency: { findUnique: idempotencyFindUnique },
+    $transaction: transactionMock,
   } as unknown as PrismaService;
 
   return {
     service: new OrdersService(prisma),
+    prisma,
     orderFindMany,
     orderFindFirst,
     transaction,
+    transactionMock,
+    idempotencyFindUnique,
   };
 }
 
@@ -57,7 +95,7 @@ describe('OrdersService', () => {
       deliveryAddress: '1 Market Street, San Francisco',
     };
 
-    const order = await service.create(input, 'user-1');
+    const order = await service.create(input, 'user-1', idempotencyKey);
 
     expect(transaction.product.updateMany).toHaveBeenCalledWith({
       where: {
@@ -97,6 +135,7 @@ describe('OrdersService', () => {
           deliveryAddress: '1 Market Street, San Francisco',
         },
         'user-1',
+        idempotencyKey,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction.product.updateMany).not.toHaveBeenCalled();
@@ -114,6 +153,7 @@ describe('OrdersService', () => {
           deliveryAddress: '1 Market Street, San Francisco',
         },
         'user-1',
+        idempotencyKey,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction.order.create).not.toHaveBeenCalled();
@@ -130,17 +170,77 @@ describe('OrdersService', () => {
           deliveryAddress: '1 Market Street, San Francisco',
         },
         'user-1',
+        idempotencyKey,
       ),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction.product.updateMany).not.toHaveBeenCalled();
     expect(transaction.order.create).not.toHaveBeenCalled();
   });
 
+  it('replays the original order when the same key and payload are submitted again', async () => {
+    const { service, transaction } = createService();
+    const request: OrderCreateInput = {
+      items: [{ productId: product.id, quantity: 1 }],
+      expectedTotalCents: product.priceCents,
+      deliveryAddress: '1 Market Street, San Francisco',
+    };
+
+    const original = await service.create(request, 'user-1', idempotencyKey);
+    const replay = await service.create(request, 'user-1', idempotencyKey);
+
+    expect(replay).toEqual(original);
+    expect(transaction.product.updateMany).toHaveBeenCalledOnce();
+    expect(transaction.order.create).toHaveBeenCalledOnce();
+  });
+
+  it('rejects reuse of an idempotency key with a different payload', async () => {
+    const { service, transaction } = createService();
+    const request: OrderCreateInput = {
+      items: [{ productId: product.id, quantity: 1 }],
+      expectedTotalCents: product.priceCents,
+      deliveryAddress: '1 Market Street, San Francisco',
+    };
+    await service.create(request, 'user-1', idempotencyKey);
+
+    await expect(
+      service.create(
+        { ...request, deliveryAddress: '2 Market Street, San Francisco' },
+        'user-1',
+        idempotencyKey,
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(transaction.order.create).toHaveBeenCalledOnce();
+  });
+
+  it('replays a committed order after a concurrent idempotency-key collision', async () => {
+    const { service, transactionMock, transaction } = createService();
+    const request: OrderCreateInput = {
+      items: [{ productId: product.id, quantity: 1 }],
+      expectedTotalCents: product.priceCents,
+      deliveryAddress: '1 Market Street, San Francisco',
+    };
+    const original = await service.create(request, 'user-1', idempotencyKey);
+    transactionMock.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: '6.19.0',
+      }),
+    );
+
+    const replay = await service.create(request, 'user-1', idempotencyKey);
+
+    expect(replay).toEqual(original);
+    expect(transaction.product.updateMany).toHaveBeenCalledOnce();
+    expect(transaction.order.create).toHaveBeenCalledOnce();
+  });
+
   it('scopes order reads to the authenticated user', async () => {
     const { service, orderFindMany, orderFindFirst } = createService();
 
     await service.findAll('user-1');
-    expect(orderFindMany.mock.calls[0]?.[0]).toEqual({ where: { userId: 'user-1' } });
+    expect(orderFindMany.mock.calls[0]?.[0]).toEqual({
+      where: { userId: 'user-1' },
+    });
 
     await expect(service.findOne('order-1', 'user-2')).rejects.toBeInstanceOf(
       NotFoundException,

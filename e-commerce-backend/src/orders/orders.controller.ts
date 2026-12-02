@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Req,
@@ -12,6 +13,7 @@ import {
   ZodValidationPipe,
   orderCreateSchema,
   orderIdSchema,
+  idempotencyKeySchema,
 } from '../common/zod-validation.pipe.js';
 import type { OrderCreateInput } from '../common/zod-validation.pipe.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
@@ -35,9 +37,13 @@ export class OrdersController {
   create(
     @Body(new ZodValidationPipe(orderCreateSchema))
     body: OrderCreateInput,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ): Promise<Order> {
-    return this.ordersService.create(body, request.user.sub);
+    const validatedKey = new ZodValidationPipe(idempotencyKeySchema).transform(
+      idempotencyKey,
+    );
+    return this.ordersService.create(body, request.user.sub, validatedKey);
   }
 
   @Get(':id')

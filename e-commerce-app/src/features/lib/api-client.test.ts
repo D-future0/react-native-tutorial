@@ -39,6 +39,25 @@ describe('apiRequest access-token refresh', () => {
     });
   });
 
+  it('sends an idempotency key with order requests', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse(201, { id: 'order-1' }));
+    vi.stubGlobal('fetch', fetchMock);
+    setAccessTokenRefresher(null);
+
+    await apiRequest('/orders', {
+      method: 'POST',
+      body: { items: [] },
+      token: 'access-token',
+      idempotencyKey: '48d7b05e-9543-4f54-b31f-20be1e842a00',
+    });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+      'Idempotency-Key': '48d7b05e-9543-4f54-b31f-20be1e842a00',
+    });
+  });
+
   it('shares one rotation across three concurrent protected requests', async () => {
     const fetchMock = vi.fn<typeof fetch>((_input, init) => {
       const authorization = new Headers(init?.headers).get('Authorization');

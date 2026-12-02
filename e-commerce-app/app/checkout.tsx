@@ -1,4 +1,5 @@
 import { router, useFocusEffect } from 'expo-router';
+import * as Crypto from 'expo-crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -48,6 +49,10 @@ export default function CheckoutScreen() {
   const locationRequestId = useRef(0);
   const addressRevision = useRef(0);
   const orderSubmissionInProgress = useRef(false);
+  const pendingOrderRequest = useRef<{
+    fingerprint: string;
+    idempotencyKey: string;
+  } | null>(null);
   const isFocused = useRef(false);
   const hasActiveLookup = useRef(false);
   const wasInterrupted = useRef(false);
@@ -198,16 +203,31 @@ export default function CheckoutScreen() {
       return;
     }
     setAddressError(null);
+    const orderInput = {
+      items: items.map(({ productId, quantity }) => ({ productId, quantity })),
+      expectedTotalCents: totalCents,
+      deliveryAddress: confirmedAddress,
+    };
+    const fingerprint = JSON.stringify(orderInput);
+    if (pendingOrderRequest.current?.fingerprint !== fingerprint) {
+      pendingOrderRequest.current = {
+        fingerprint,
+        idempotencyKey: Crypto.randomUUID(),
+      };
+    }
     orderSubmissionInProgress.current = true;
     try {
       const order = await mutateAsync({
-        items: items.map(({ productId, quantity }) => ({ productId, quantity })),
-        expectedTotalCents: totalCents,
-        deliveryAddress: confirmedAddress,
+        input: orderInput,
+        idempotencyKey: pendingOrderRequest.current.idempotencyKey,
       });
+      pendingOrderRequest.current = null;
       clearCart();
       router.replace({ pathname: '/orders', params: { placed: order.id } });
     } catch (error) {
+      if (error instanceof ApiError && error.status < 500) {
+        pendingOrderRequest.current = null;
+      }
       if (error instanceof ApiError && error.status === 409) {
         await queryClient.refetchQueries({
           queryKey: cartProductsQueryKey,

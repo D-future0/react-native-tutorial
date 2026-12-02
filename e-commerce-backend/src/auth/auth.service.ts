@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 
 const PASSWORD_HASH_ROUNDS = 12;
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const REFRESH_TRANSACTION_MAX_WAIT_MS = 10_000;
 
 export interface PublicUser {
   id: string;
@@ -100,87 +101,92 @@ export class AuthService {
     const tokenHash = this.hashRefreshToken(rawToken);
     const now = new Date();
 
-    const outcome = await this.prisma.$transaction(async (transaction) => {
-      const storedToken = await transaction.refreshToken.findUnique({
-        where: { tokenHash },
-        include: {
-          user: {
-            select: {
-              id: true,
-              email: true,
-              createdAt: true,
-              avatarUrl: true,
+    const outcome = await this.prisma.$transaction(
+      async (transaction) => {
+        const storedToken = await transaction.refreshToken.findUnique({
+          where: { tokenHash },
+          include: {
+            user: {
+              select: {
+                id: true,
+                email: true,
+                createdAt: true,
+                avatarUrl: true,
+              },
             },
+            session: true,
           },
-          session: true,
-        },
-      });
+        });
 
-      if (!storedToken) {
-        return { kind: 'invalid' as const };
-      }
+        if (!storedToken) {
+          return { kind: 'invalid' as const };
+        }
 
-      if (storedToken.revokedAt) {
-        await this.revokeSessionFamily(
-          transaction,
-          storedToken.sessionId,
-          now,
+        if (storedToken.revokedAt) {
+          await this.revokeSessionFamily(
+            transaction,
+            storedToken.sessionId,
+            now,
+          );
+          return { kind: 'reuse' as const };
+        }
+
+        if (
+          storedToken.expiresAt <= now ||
+          (storedToken.session &&
+            (storedToken.session.revokedAt ||
+              storedToken.session.expiresAt <= now))
+        ) {
+          return { kind: 'invalid' as const };
+        }
+
+        const nextTokenExpiresAt = new Date(
+          now.getTime() + REFRESH_TOKEN_TTL_MS,
         );
-        return { kind: 'reuse' as const };
-      }
-
-      if (
-        storedToken.expiresAt <= now ||
-        (storedToken.session &&
-          (storedToken.session.revokedAt ||
-            storedToken.session.expiresAt <= now))
-      ) {
-        return { kind: 'invalid' as const };
-      }
-
-      const nextTokenExpiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
-      const activeSession = await transaction.session.updateMany({
-        where: {
-          id: storedToken.sessionId,
-          revokedAt: null,
-          expiresAt: { gt: now },
-        },
-        data: { expiresAt: nextTokenExpiresAt },
-      });
-      if (activeSession.count !== 1) {
-        return { kind: 'invalid' as const };
-      }
-
-      const revoked = await transaction.refreshToken.updateMany({
-        where: {
-          id: storedToken.id,
-          revokedAt: null,
-          expiresAt: { gt: now },
-        },
-        data: { revokedAt: now },
-      });
-
-      if (revoked.count !== 1) {
-        await this.revokeSessionFamily(
-          transaction,
-          storedToken.sessionId,
-          now,
-        );
-        return { kind: 'reuse' as const };
-      }
-
-      return {
-        kind: 'success' as const,
-        authResult: await this.createAuthResult(
-          storedToken.user,
-          transaction,
-          {
-            sessionId: storedToken.sessionId,
-            tokenExpiresAt: nextTokenExpiresAt,
+        const activeSession = await transaction.session.updateMany({
+          where: {
+            id: storedToken.sessionId,
+            revokedAt: null,
+            expiresAt: { gt: now },
           },
-        ),
-      };
-    });
+          data: { expiresAt: nextTokenExpiresAt },
+        });
+        if (activeSession.count !== 1) {
+          return { kind: 'invalid' as const };
+        }
+
+        const revoked = await transaction.refreshToken.updateMany({
+          where: {
+            id: storedToken.id,
+            revokedAt: null,
+            expiresAt: { gt: now },
+          },
+          data: { revokedAt: now },
+        });
+
+        if (revoked.count !== 1) {
+          await this.revokeSessionFamily(
+            transaction,
+            storedToken.sessionId,
+            now,
+          );
+          return { kind: 'reuse' as const };
+        }
+
+        return {
+          kind: 'success' as const,
+          authResult: await this.createAuthResult(
+            storedToken.user,
+            transaction,
+            {
+              sessionId: storedToken.sessionId,
+              tokenExpiresAt: nextTokenExpiresAt,
+            },
+          ),
+        };
+      },
+      { maxWait: REFRESH_TRANSACTION_MAX_WAIT_MS },
+    );
 
     if (outcome.kind !== 'success') {
       throw new UnauthorizedException('Invalid or expired refresh token');

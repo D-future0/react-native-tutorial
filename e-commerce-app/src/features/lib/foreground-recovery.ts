@@ -105,7 +105,18 @@ async function recoverForegroundState(
 
   const cartQuery = queryClient.getQueryState(cartProductsQueryKey);
   if (cartQuery && cartQuery.fetchStatus !== 'idle') {
-    return;
+    await queryClient.refetchQueries(
+      { queryKey: cartProductsQueryKey, exact: true, type: 'active' },
+      { cancelRefetch: false },
+    );
+    const settledQuery = queryClient.getQueryState(cartProductsQueryKey);
+    if (
+      settledQuery?.status === 'success' &&
+      settledQuery.fetchStatus === 'idle' &&
+      settledQuery.dataUpdatedAt >= event.foregroundedAt
+    ) {
+      return;
+    }
   }
 
   await queryClient.invalidateQueries({

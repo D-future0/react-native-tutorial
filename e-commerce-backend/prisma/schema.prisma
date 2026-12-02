@@ -30,6 +30,19 @@ model Order {
   updatedAt  DateTime @updatedAt
 }
 
+model OrderIdempotency {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key         String
+  requestHash String
+  orderId     String?  @unique
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, key])
+  @@index([createdAt])
+}
+
 model User {
   id                         String         @id @default(cuid())
   email                      String         @unique
@@ -41,6 +54,7 @@ model User {
   createdAt                  DateTime       @default(now())
   updatedAt                  DateTime       @updatedAt
   orders                     Order[]
+  orderIdempotencies         OrderIdempotency[]
   refreshTokens              RefreshToken[]
   sessions                   Session[]
 

@@ -4,6 +4,7 @@ import { theme } from '../theme';
 
 interface EmptyStateProps {
   mark?: string;
+  icon?: ReactNode;
   title: string;
   description: string;
   action?: ReactNode;
@@ -11,6 +12,7 @@ interface EmptyStateProps {
 
 export default function EmptyState({
   mark = '✳',
+  icon,
   title,
   description,
   action,
@@ -18,7 +20,7 @@ export default function EmptyState({
   return (
     <View style={styles.container}>
       <View style={styles.markWrap}>
-        <Text style={styles.mark}>{mark}</Text>
+        {icon ?? <Text style={styles.mark}>{mark}</Text>}
       </View>
       <Text style={styles.title}>{title}</Text>
       <Text style={styles.description}>{description}</Text>

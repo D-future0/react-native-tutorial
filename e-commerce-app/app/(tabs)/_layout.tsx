@@ -1,13 +1,7 @@
 import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { useCartStore } from '../../src/features/cart/store';
 import { theme } from '../../src/theme';
-
-const tabSymbols: Record<string, string> = {
-  index: '⌂',
-  cart: '▢',
-  profile: '○',
-};
 
 export default function TabLayout() {
   const cartCount = useCartStore((state) =>
@@ -27,10 +21,18 @@ export default function TabLayout() {
           borderTopColor: theme.colors.line,
           backgroundColor: theme.colors.surface,
         },
-        tabBarIcon: ({ color }) => (
-          <Text style={{ color, fontSize: 22, lineHeight: 25 }}>
-            {tabSymbols[route.name]}
-          </Text>
+        tabBarIcon: ({ focused, size }) => (
+          <Feather
+            name={
+              route.name === 'cart'
+                ? 'shopping-bag'
+                : route.name === 'profile'
+                  ? 'user'
+                  : 'home'
+            }
+            color={focused ? theme.colors.primary : theme.colors.muted}
+            size={size}
+          />
         ),
       })}
     >

@@ -5,6 +5,8 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import type { OrderCreateInput } from '../common/zod-validation.pipe.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -49,102 +51,191 @@ export class OrdersService {
     return this.deserialize(order);
   }
 
-  async create(body: OrderCreateInput, userId: string): Promise<Order> {
-    const order = await this.prisma.$transaction(async (transaction) => {
-      const requestedQuantities = new Map<string, number>();
-      for (const item of body.items) {
-        const quantity =
-          (requestedQuantities.get(item.productId) ?? 0) + item.quantity;
-        if (!Number.isSafeInteger(quantity)) {
-          throw new BadRequestException('Combined item quantity is too large');
+  async create(
+    body: OrderCreateInput,
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<Order> {
+    const requestHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          items: [...body.items].sort(
+            (left, right) =>
+              left.productId.localeCompare(right.productId) ||
+              left.quantity - right.quantity,
+          ),
+          expectedTotalCents: body.expectedTotalCents,
+          deliveryAddress: body.deliveryAddress,
+        }),
+      )
+      .digest('hex');
+    const idempotencyWhere = {
+      userId_key: { userId, key: idempotencyKey },
+    };
+
+    try {
+      const order = await this.prisma.$transaction(async (transaction) => {
+        const existingRequest = await transaction.orderIdempotency.findUnique({
+          where: idempotencyWhere,
+        });
+        if (existingRequest) {
+          return this.loadIdempotentOrder(existingRequest, requestHash, (id) =>
+            transaction.order.findUnique({ where: { id } }),
+          );
         }
-        requestedQuantities.set(item.productId, quantity);
-      }
 
-      const products = await transaction.product.findMany({
-        where: { id: { in: [...requestedQuantities.keys()] } },
-      });
-      const productById = new Map(products.map((product) => [product.id, product]));
-      const missingProduct = [...requestedQuantities.keys()].find(
-        (productId) => !productById.has(productId),
-      );
-      if (missingProduct) {
-        throw new ConflictException(
-          'A product in your bag is no longer available. Refresh your bag and try again.',
+        await transaction.orderIdempotency.create({
+          data: { userId, key: idempotencyKey, requestHash },
+        });
+
+        const requestedQuantities = new Map<string, number>();
+        for (const item of body.items) {
+          const quantity =
+            (requestedQuantities.get(item.productId) ?? 0) + item.quantity;
+          if (!Number.isSafeInteger(quantity)) {
+            throw new BadRequestException(
+              'Combined item quantity is too large',
+            );
+          }
+          requestedQuantities.set(item.productId, quantity);
+        }
+
+        const products = await transaction.product.findMany({
+          where: { id: { in: [...requestedQuantities.keys()] } },
+        });
+        const productById = new Map(
+          products.map((product) => [product.id, product]),
         );
-      }
-
-      let totalCents = 0;
-      const items = [...requestedQuantities].map(([productId, quantity]) => {
-        const product = productById.get(productId);
-        if (!product) {
+        const missingProduct = [...requestedQuantities.keys()].find(
+          (productId) => !productById.has(productId),
+        );
+        if (missingProduct) {
           throw new ConflictException(
             'A product in your bag is no longer available. Refresh your bag and try again.',
           );
         }
-        if (!Number.isSafeInteger(product.priceCents) || product.priceCents < 0) {
-          throw new InternalServerErrorException(
-            `Product ${productId} has an invalid price`,
-          );
-        }
-        if (product.stockQuantity < quantity) {
-          throw new ConflictException(
-            `Only ${product.stockQuantity} units of ${product.name} remain in stock.`,
-          );
-        }
 
-        const lineTotalCents = product.priceCents * quantity;
-        if (
-          !Number.isSafeInteger(lineTotalCents) ||
-          !Number.isSafeInteger(totalCents + lineTotalCents) ||
-          totalCents + lineTotalCents > 2_147_483_647
-        ) {
-          throw new BadRequestException('Order total is too large');
-        }
-        totalCents += lineTotalCents;
+        let totalCents = 0;
+        const items = [...requestedQuantities].map(([productId, quantity]) => {
+          const product = productById.get(productId);
+          if (!product) {
+            throw new ConflictException(
+              'A product in your bag is no longer available. Refresh your bag and try again.',
+            );
+          }
+          if (
+            !Number.isSafeInteger(product.priceCents) ||
+            product.priceCents < 0
+          ) {
+            throw new InternalServerErrorException(
+              `Product ${productId} has an invalid price`,
+            );
+          }
+          if (product.stockQuantity < quantity) {
+            throw new ConflictException(
+              `Only ${product.stockQuantity} units of ${product.name} remain in stock.`,
+            );
+          }
 
-        return {
-          productId: product.id,
-          name: product.name,
-          priceCents: product.priceCents,
-          imageUrl: product.imageUrl,
-          quantity,
-        };
-      });
+          const lineTotalCents = product.priceCents * quantity;
+          if (
+            !Number.isSafeInteger(lineTotalCents) ||
+            !Number.isSafeInteger(totalCents + lineTotalCents) ||
+            totalCents + lineTotalCents > 2_147_483_647
+          ) {
+            throw new BadRequestException('Order total is too large');
+          }
+          totalCents += lineTotalCents;
 
-      if (body.expectedTotalCents !== totalCents) {
-        throw new ConflictException(
-          'Product prices changed. Review the updated total before placing your order.',
-        );
-      }
-
-      for (const item of items) {
-        const result = await transaction.product.updateMany({
-          where: {
-            id: item.productId,
-            priceCents: item.priceCents,
-            stockQuantity: { gte: item.quantity },
-          },
-          data: { stockQuantity: { decrement: item.quantity } },
+          return {
+            productId: product.id,
+            name: product.name,
+            priceCents: product.priceCents,
+            imageUrl: product.imageUrl,
+            quantity,
+          };
         });
-        if (result.count !== 1) {
+
+        if (body.expectedTotalCents !== totalCents) {
           throw new ConflictException(
-            'Stock or pricing changed. Refresh your bag and try again.',
+            'Product prices changed. Review the updated total before placing your order.',
+          );
+        }
+
+        for (const item of items) {
+          const result = await transaction.product.updateMany({
+            where: {
+              id: item.productId,
+              priceCents: item.priceCents,
+              stockQuantity: { gte: item.quantity },
+            },
+            data: { stockQuantity: { decrement: item.quantity } },
+          });
+          if (result.count !== 1) {
+            throw new ConflictException(
+              'Stock or pricing changed. Refresh your bag and try again.',
+            );
+          }
+        }
+
+        const createdOrder = await transaction.order.create({
+          data: {
+            items: JSON.stringify(items),
+            totalCents,
+            deliveryAddress: body.deliveryAddress,
+            userId,
+          },
+        });
+        await transaction.orderIdempotency.update({
+          where: idempotencyWhere,
+          data: { orderId: createdOrder.id },
+        });
+        return createdOrder;
+      });
+
+      return this.deserialize(order);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const existingRequest = await this.prisma.orderIdempotency.findUnique({
+          where: idempotencyWhere,
+        });
+        if (existingRequest) {
+          return this.deserialize(
+            await this.loadIdempotentOrder(existingRequest, requestHash, (id) =>
+              this.prisma.order.findUnique({ where: { id } }),
+            ),
           );
         }
       }
+      throw error;
+    }
+  }
 
-      return transaction.order.create({
-        data: {
-          items: JSON.stringify(items),
-          totalCents,
-          deliveryAddress: body.deliveryAddress,
-          userId,
-        },
-      });
-    });
-
-    return this.deserialize(order);
+  private async loadIdempotentOrder(
+    idempotency: { requestHash: string; orderId: string | null },
+    requestHash: string,
+    findOrder: (id: string) => Promise<OrderRecord | null>,
+  ): Promise<OrderRecord> {
+    if (idempotency.requestHash !== requestHash) {
+      throw new ConflictException(
+        'This idempotency key was already used for a different order request.',
+      );
+    }
+    if (!idempotency.orderId) {
+      throw new InternalServerErrorException(
+        'The saved order request has no completed order.',
+      );
+    }
+    const order = await findOrder(idempotency.orderId);
+    if (!order) {
+      throw new InternalServerErrorException(
+        'The saved order request could not be recovered.',
+      );
+    }
+    return order;
   }
 
   private deserialize(order: OrderRecord): Order {
