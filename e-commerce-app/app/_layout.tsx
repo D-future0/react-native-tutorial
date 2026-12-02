@@ -48,6 +48,7 @@ export default function RootLayout() {
   const restoreSession = useCallback(async () => {
     setHydrated(false);
     setSessionError(null);
+    queryClient.removeQueries({ queryKey: ['orders'] });
     setAccessToken(null);
     void loadTheme().catch((error: unknown) => {
       console.error('Could not load the saved theme preference.', error);

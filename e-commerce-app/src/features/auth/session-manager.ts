@@ -1,4 +1,5 @@
 import { ApiError, setAccessTokenRefresher } from '../lib/api-client';
+import { queryClient } from '../lib/query-client';
 import { useAuthStore } from './store';
 import {
   fetchCurrentUser,
@@ -42,6 +43,11 @@ function withTokenStorage<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function clearAuthenticatedSession(): void {
+  queryClient.removeQueries({ queryKey: ['orders'] });
+  useAuthStore.getState().setAccessToken(null);
+}
+
 async function clearTokensForGeneration(generation: number): Promise<void> {
   await withTokenStorage(async () => {
     if (isSessionCurrent(generation)) {
@@ -55,7 +61,7 @@ export async function establishSession(
 ): Promise<void> {
   const startedDuringLogout = logoutOperations > 0;
   const generation = ++sessionGeneration;
-  useAuthStore.getState().setAccessToken(null);
+  clearAuthenticatedSession();
 
   const authResponse = await authRequest;
   await withTokenStorage(async () => {
@@ -80,7 +86,9 @@ export async function establishSession(
         generation,
       );
     }
-    useAuthStore.getState().setAccessToken(authResponse.accessToken);
+    useAuthStore
+      .getState()
+      .setAuthenticatedSession(authResponse.accessToken, authResponse.user.id);
   });
 }
 
@@ -95,7 +103,9 @@ export async function restoreSession(): Promise<string | null> {
   }
 
   try {
-    await fetchCurrentUser(accessToken, undefined, false);
+    const user = await fetchCurrentUser(accessToken, undefined, false);
+    if (!isSessionCurrent(generation)) return null;
+    useAuthStore.getState().setAuthenticatedSession(accessToken, user.id);
     return isSessionCurrent(generation) ? accessToken : null;
   } catch (error) {
     if (!isSessionCurrent(generation)) return null;
@@ -120,7 +130,15 @@ export async function restoreSession(): Promise<string | null> {
   }
 
   try {
-    await fetchCurrentUser(refreshedAccessToken, undefined, false);
+    const user = await fetchCurrentUser(
+      refreshedAccessToken,
+      undefined,
+      false,
+    );
+    if (!isSessionCurrent(generation)) return null;
+    useAuthStore
+      .getState()
+      .setAuthenticatedSession(refreshedAccessToken, user.id);
   } catch (error) {
     if (error instanceof SessionOperationCancelledError) return null;
     if (error instanceof ApiError && error.status === 401) {
@@ -169,7 +187,7 @@ export function refreshAccessToken(expiredAccessToken: string): Promise<string> 
   const refreshPromise = getSessionTokens()
     .catch((error: unknown) => {
       if (isSessionCurrent(generation)) {
-        useAuthStore.getState().setAccessToken(null);
+        clearAuthenticatedSession();
       }
       throw error;
     })
@@ -179,7 +197,7 @@ export function refreshAccessToken(expiredAccessToken: string): Promise<string> 
       }
       if (!refreshToken) {
         if (isSessionCurrent(generation)) {
-          useAuthStore.getState().setAccessToken(null);
+          clearAuthenticatedSession();
         }
         return clearTokensForGeneration(generation).then(() => {
           throw new ApiError(
@@ -200,7 +218,7 @@ export function refreshAccessToken(expiredAccessToken: string): Promise<string> 
           await clearTokensForGeneration(generation);
         } finally {
           if (isSessionCurrent(generation)) {
-            useAuthStore.getState().setAccessToken(null);
+            clearAuthenticatedSession();
           }
         }
       }
@@ -249,7 +267,12 @@ async function rotateTokens(
       );
     }
     if (updateStore) {
-      useAuthStore.getState().setAccessToken(authResponse.accessToken);
+      useAuthStore
+        .getState()
+        .setAuthenticatedSession(
+          authResponse.accessToken,
+          authResponse.user.id,
+        );
     }
   });
   return authResponse.accessToken;
@@ -261,7 +284,7 @@ async function clearFailedSession(
   generation: number,
 ): Promise<never> {
   if (generation === sessionGeneration) {
-    useAuthStore.getState().setAccessToken(null);
+    clearAuthenticatedSession();
   }
   const cleanupErrors: unknown[] = [];
   try {
@@ -287,7 +310,7 @@ export async function logoutSession(): Promise<void> {
   const accessToken = useAuthStore.getState().accessToken;
   sessionGeneration += 1;
   logoutOperations += 1;
-  useAuthStore.getState().setAccessToken(null);
+  clearAuthenticatedSession();
 
   try {
     await prepareDeviceDeactivationForLogout(accessToken);
@@ -315,7 +338,7 @@ export async function logoutSession(): Promise<void> {
       } catch (error) {
         storageError ??= error;
       } finally {
-        useAuthStore.getState().setAccessToken(null);
+        clearAuthenticatedSession();
       }
 
       return storedTokens;

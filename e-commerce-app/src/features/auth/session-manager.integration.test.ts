@@ -30,6 +30,10 @@ vi.mock('./session', () => ({
   saveSessionTokens: vi.fn(),
 }));
 
+vi.mock('../lib/query-client', () => ({
+  queryClient: { removeQueries: vi.fn() },
+}));
+
 vi.mock('../notifications/push-notification-service', () => ({
   prepareDeviceDeactivationForLogout: vi.fn(),
 }));

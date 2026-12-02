@@ -10,15 +10,16 @@ import type { CreateOrderInput } from '../types';
 
 export function useOrders(focusOrderId?: string) {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const userId = useAuthStore((state) => state.userId);
   return useQuery({
-    queryKey: ['orders', focusOrderId ?? 'history'],
+    queryKey: ['orders', userId ?? 'signed-out', focusOrderId ?? 'history'],
     queryFn: ({ signal }) => {
       if (!accessToken) {
         throw new Error('Sign in to view your orders.');
       }
       return fetchOrders(accessToken, signal);
     },
-    enabled: Boolean(accessToken),
+    enabled: Boolean(accessToken && userId),
     staleTime: focusOrderId ? 0 : 30_000,
     refetchOnMount: focusOrderId ? 'always' : true,
   });

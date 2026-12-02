@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthResponse, User } from '../types';
 import { ApiError } from '../lib/api-client';
+import { queryClient } from '../lib/query-client';
 import {
   fetchCurrentUser,
   refreshSession,
@@ -46,6 +47,10 @@ vi.mock('./session', () => ({
   saveSessionTokens: vi.fn(),
 }));
 
+vi.mock('../lib/query-client', () => ({
+  queryClient: { removeQueries: vi.fn() },
+}));
+
 vi.mock('../notifications/push-notification-service', () => ({
   prepareDeviceDeactivationForLogout: vi.fn(),
 }));
@@ -73,6 +78,7 @@ const saveTokensMock = vi.mocked(saveSessionTokens);
 const prepareDeviceDeactivationMock = vi.mocked(
   prepareDeviceDeactivationForLogout,
 );
+const removeQueriesMock = vi.mocked(queryClient.removeQueries);
 
 describe('auth session lifecycle', () => {
   beforeEach(() => {
@@ -86,12 +92,14 @@ describe('auth session lifecycle', () => {
     refreshMock.mockResolvedValue(authResponse);
     revokeMock.mockResolvedValue();
     prepareDeviceDeactivationMock.mockResolvedValue();
+    removeQueriesMock.mockClear();
     removeTokensMock.mockResolvedValue();
     saveTokensMock.mockResolvedValue();
   });
 
   it('restores a valid stored session', async () => {
     await expect(restoreSession()).resolves.toBe('stored-access-token');
+    expect(useAuthStore.getState().userId).toBe(user.id);
     expect(fetchUserMock).toHaveBeenCalledWith(
       'stored-access-token',
       undefined,
@@ -252,6 +260,7 @@ describe('auth session lifecycle', () => {
     await establishSession(Promise.resolve(authResponse));
 
     expect(useAuthStore.getState().accessToken).toBe('new-access-token');
+    expect(useAuthStore.getState().userId).toBe(user.id);
   });
 
   it('does not let a refresh started before logout restore authentication', async () => {
@@ -349,6 +358,9 @@ describe('auth session lifecycle', () => {
     expect(prepareDeviceDeactivationMock).toHaveBeenCalledWith(
       'stored-access-token',
     );
+    expect(removeQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['orders'],
+    });
     expect(removeTokensMock).toHaveBeenCalledOnce();
     expect(revokeMock).toHaveBeenCalledWith('stored-refresh-token');
     expect(useAuthStore.getState().accessToken).toBeNull();
