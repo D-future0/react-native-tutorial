@@ -39,4 +39,41 @@ describe('notification destinations', () => {
       }),
     ).toBeNull();
   });
+
+  it('rejects order events with missing or unsupported status values', () => {
+    expect(
+      resolveNotificationDestination({
+        version: 1,
+        type: 'order.status_changed',
+        orderId: 'order-123',
+      }),
+    ).toBeNull();
+    expect(
+      resolveNotificationDestination({
+        version: 1,
+        type: 'order.status_changed',
+        orderId: 'order-123',
+        status: 'pending',
+      }),
+    ).toBeNull();
+  });
+
+  it('rejects malformed or unexpected event fields', () => {
+    expect(
+      resolveNotificationDestination({
+        version: 1,
+        type: 'order.status_changed',
+        orderId: 'order-123',
+        status: 'shipped',
+        url: 'https://example.com',
+      }),
+    ).toBeNull();
+    expect(
+      resolveNotificationDestination({
+        version: 1,
+        type: 'product.back_in_stock',
+        productId: '',
+      }),
+    ).toBeNull();
+  });
 });

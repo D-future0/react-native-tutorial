@@ -221,6 +221,10 @@ The app's version-1 event payloads are:
 }
 ```
 
+The `status` field must be one of `confirmed`, `processing`, `shipped`,
+`delivered`, or `cancelled`. The app rejects malformed payloads, including
+missing or unsupported order statuses and unexpected fields.
+
 The other supported event is
 `{ "version": 1, "type": "product.back_in_stock", "productId": "product-id" }`.
 Order events target order history; product events target product detail.

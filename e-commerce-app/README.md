@@ -103,12 +103,19 @@ allowlisted in-app destinations; it does not accept arbitrary URLs:
 }
 ```
 
-Order updates open order history with the order ID as `focusOrderId`.
+Order updates require an allowed status (`confirmed`, `processing`, `shipped`,
+`delivered`, or `cancelled`) and open order history with the order ID as
+`focusOrderId`. A tapped destination is retained until session restoration and
+authenticated-user validation complete. Order history fetches fresh
+authenticated data before highlighting the requested order; if the order is
+missing or belongs to another account, the app shows a generic unavailable
+message instead of presenting it.
 Back-in-stock events use `{ "version": 1, "type": "product.back_in_stock",
-"productId": "product-id" }` and open that product's detail screen. Unknown
-versions and event types are ignored. The app-side contract and registration
-lifecycle are implemented; a backend notification sender and delivery schedule
-are not part of this stage.
+"productId": "product-id" }` and open that product's detail screen. Payloads
+with missing, invalid, or unexpected fields, and unknown versions or event
+types, are ignored. The app-side contract and registration lifecycle are
+implemented; a backend notification sender and delivery schedule are not part
+of this stage.
 
 ## Lifecycle, session recovery, and privacy
 

@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { useRef } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -6,6 +7,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../src/components/Button';
 import EmptyState from '../../src/components/EmptyState';
@@ -19,9 +21,29 @@ import { formatPrice, theme } from '../../src/theme';
 
 export default function OrdersScreen() {
   const protectionStatus = useSensitiveScreenProtection('orders');
-  const { placed } = useLocalSearchParams<{ placed?: string }>();
+  const { placed, focusOrderId: rawFocusOrderId } = useLocalSearchParams<{
+    placed?: string;
+    focusOrderId?: string;
+  }>();
+  const focusOrderId =
+    typeof rawFocusOrderId === 'string' ? rawFocusOrderId : undefined;
   const accessToken = useAuthStore((state) => state.accessToken);
-  const { data: orders, isLoading, isError, error, refetch } = useOrders();
+  const {
+    data: orders,
+    isLoading,
+    isFetching,
+    isError,
+    error,
+    refetch,
+  } = useOrders(focusOrderId);
+  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
+  const scrolledOrderId = useRef<string | null>(null);
+  const focusedOrderExists = Boolean(
+    focusOrderId && orders?.some((order) => order.id === focusOrderId),
+  );
+  const focusOrderUnavailable = Boolean(
+    focusOrderId && orders && !focusedOrderExists,
+  );
 
   if (protectionStatus !== 'protected') {
     return (
@@ -49,7 +71,7 @@ export default function OrdersScreen() {
     );
   }
 
-  if (isLoading) {
+  if (isLoading || (focusOrderId && isFetching)) {
     return (
       <SafeAreaView style={styles.safeArea} edges={['top']}>
         <LoadingState label="Gathering your orders…" />
@@ -77,7 +99,7 @@ export default function OrdersScreen() {
         <Text style={styles.eyebrow}>YOUR Shoppi HISTORY</Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView ref={scrollViewRef} contentContainerStyle={styles.content}>
         <Text style={styles.title}>Your orders</Text>
         <Text style={styles.subtitle}>Every good find, all in one place.</Text>
 
@@ -93,19 +115,48 @@ export default function OrdersScreen() {
           </View>
         ) : null}
 
+        {focusOrderUnavailable ? (
+          <View style={styles.unavailableNotice} accessibilityLiveRegion="polite">
+            <Text style={styles.unavailableTitle}>Order unavailable</Text>
+            <Text style={styles.unavailableCopy}>
+              This order may no longer exist or may belong to another account.
+            </Text>
+          </View>
+        ) : null}
+
         {!orders?.length ? (
-          <EmptyState
-            mark="↗"
-            title="No orders yet"
-            description="Your next favorite thing is waiting in the collection."
-            action={
-              <Button title="Explore the collection" onPress={() => router.replace('/')} />
-            }
-          />
+          focusOrderUnavailable ? null : (
+            <EmptyState
+              mark="↗"
+              title="No orders yet"
+              description="Your next favorite thing is waiting in the collection."
+              action={
+                <Button title="Explore the collection" onPress={() => router.replace('/')} />
+              }
+            />
+          )
         ) : (
-          <View style={styles.orderList}>
-            {orders.map((order) => (
-              <View key={order.id} style={styles.orderCard}>
+          orders.map((order, index) => (
+              <View
+                key={order.id}
+                onLayout={(event) => {
+                  if (
+                    order.id === focusOrderId &&
+                    scrolledOrderId.current !== focusOrderId
+                  ) {
+                    scrolledOrderId.current = focusOrderId;
+                    scrollViewRef.current?.scrollTo({
+                      y: event.nativeEvent.layout.y,
+                      animated: true,
+                    });
+                  }
+                }}
+                style={[
+                  styles.orderCard,
+                  index === 0 ? styles.firstOrderCard : styles.nextOrderCard,
+                  order.id === focusOrderId && styles.focusedOrderCard,
+                ]}
+              >
                 <View style={styles.orderHeader}>
                   <View>
                     <Text style={styles.orderLabel}>ORDER</Text>
@@ -128,8 +179,7 @@ export default function OrdersScreen() {
                   </Text>
                 ) : null}
               </View>
-            ))}
-          </View>
+          ))
         )}
       </ScrollView>
     </SafeAreaView>
@@ -163,11 +213,26 @@ const styles = StyleSheet.create({
   confirmationTextWrap: { flex: 1 },
   confirmationTitle: { color: theme.colors.ink, fontSize: 14, fontWeight: '700' },
   confirmationCopy: { marginTop: 3, color: theme.colors.muted, fontSize: 12 },
-  orderList: { gap: 13, marginTop: 23 },
+  unavailableNotice: {
+    marginTop: 20,
+    padding: 14,
+    borderRadius: theme.radius.medium,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.line,
+  },
+  unavailableTitle: { color: theme.colors.ink, fontSize: 14, fontWeight: '700' },
+  unavailableCopy: { marginTop: 4, color: theme.colors.muted, fontSize: 12, lineHeight: 18 },
   orderCard: {
     padding: 16,
     borderRadius: theme.radius.medium,
     backgroundColor: theme.colors.surface,
+  },
+  firstOrderCard: { marginTop: 23 },
+  nextOrderCard: { marginTop: 13 },
+  focusedOrderCard: {
+    borderWidth: 2,
+    borderColor: theme.colors.primary,
   },
   orderHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   orderLabel: { color: theme.colors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },

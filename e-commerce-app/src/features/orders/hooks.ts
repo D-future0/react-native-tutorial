@@ -8,10 +8,10 @@ import { useAuthStore } from '../auth/store';
 import { createOrder, fetchOrders } from './api';
 import type { CreateOrderInput } from '../types';
 
-export function useOrders() {
+export function useOrders(focusOrderId?: string) {
   const accessToken = useAuthStore((state) => state.accessToken);
   return useQuery({
-    queryKey: ['orders'],
+    queryKey: ['orders', focusOrderId ?? 'history'],
     queryFn: ({ signal }) => {
       if (!accessToken) {
         throw new Error('Sign in to view your orders.');
@@ -19,6 +19,8 @@ export function useOrders() {
       return fetchOrders(accessToken, signal);
     },
     enabled: Boolean(accessToken),
+    staleTime: focusOrderId ? 0 : 30_000,
+    refetchOnMount: focusOrderId ? 'always' : true,
   });
 }
 

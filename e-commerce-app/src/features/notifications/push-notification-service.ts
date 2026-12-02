@@ -28,6 +28,13 @@ let deactivationFlushInFlight: Promise<void> | null = null;
 const startupSyncs = new Map<string, Promise<void>>();
 const tokenRegistrations = new Map<string, Promise<void>>();
 let lastHandledNotificationId: string | null = null;
+let pendingNotificationResponses: {
+  identifier: string;
+  destination: NonNullable<
+    ReturnType<typeof resolveNotificationDestination>
+  >;
+}[] = [];
+let processingNotificationResponses = false;
 
 function getProjectId(): string {
   const projectId =
@@ -254,41 +261,94 @@ export function flushPendingTokenDeactivations(): Promise<void> {
   return deactivationFlushInFlight;
 }
 
+function clearHandledNotificationResponse(): void {
+  void Notifications.clearLastNotificationResponseAsync().catch(
+    (error: unknown) =>
+      console.error('Could not clear the handled notification response.', error),
+  );
+}
+
+async function processPendingNotificationResponses(): Promise<void> {
+  const { accessToken, isHydrated } = useAuthStore.getState();
+  if (
+    processingNotificationResponses ||
+    !isHydrated ||
+    !accessToken ||
+    pendingNotificationResponses.length === 0
+  ) {
+    return;
+  }
+
+  processingNotificationResponses = true;
+  try {
+    await fetchCurrentUser(accessToken);
+    if (useAuthStore.getState().accessToken !== accessToken) return;
+
+    while (pendingNotificationResponses.length > 0) {
+      const pending = pendingNotificationResponses.shift();
+      if (!pending) break;
+
+      if (pending.destination.kind === 'order') {
+        router.push({
+          pathname: '/orders',
+          params: { focusOrderId: pending.destination.orderId },
+        });
+      } else {
+        router.push({
+          pathname: '/products/[id]',
+          params: { id: pending.destination.productId },
+        });
+      }
+
+      lastHandledNotificationId = pending.identifier;
+    }
+
+    if (pendingNotificationResponses.length === 0) {
+      clearHandledNotificationResponse();
+    }
+  } catch (error) {
+    console.error(
+      'Could not validate the signed-in user before opening a notification.',
+      error,
+    );
+  } finally {
+    processingNotificationResponses = false;
+    const currentToken = useAuthStore.getState().accessToken;
+    if (
+      pendingNotificationResponses.length > 0 &&
+      currentToken &&
+      currentToken !== accessToken
+    ) {
+      void processPendingNotificationResponses();
+    }
+  }
+}
+
 function handleNotificationResponse(
   response: Notifications.NotificationResponse | null,
 ): void {
   if (!response) return;
   const identifier = response.notification.request.identifier;
-  if (identifier === lastHandledNotificationId) return;
+  if (
+    identifier === lastHandledNotificationId ||
+    pendingNotificationResponses.some((item) => item.identifier === identifier)
+  ) {
+    return;
+  }
 
   const destination = resolveNotificationDestination(
     response.notification.request.content.data,
   );
   if (!destination) {
     lastHandledNotificationId = identifier;
-    void Notifications.clearLastNotificationResponseAsync().catch(
-      (error: unknown) =>
-        console.error('Could not clear the handled notification response.', error),
-    );
+    if (pendingNotificationResponses.length === 0) {
+      clearHandledNotificationResponse();
+    }
     return;
   }
 
-  lastHandledNotificationId = identifier;
-  if (destination.kind === 'order') {
-    router.push({
-      pathname: '/orders',
-      params: { focusOrderId: destination.orderId },
-    });
-  } else {
-    router.push({
-      pathname: '/products/[id]',
-      params: { id: destination.productId },
-    });
-  }
-  void Notifications.clearLastNotificationResponseAsync().catch(
-    (error: unknown) =>
-      console.error('Could not clear the handled notification response.', error),
-  );
+  pendingNotificationResponses.push({ identifier, destination });
+  void processPendingNotificationResponses();
 }
 
 export function installPushNotificationLifecycle(): () => void {
@@ -314,6 +374,7 @@ export function installPushNotificationLifecycle(): () => void {
     );
   const unsubscribeOnline = onlineManager.subscribe(() => {
     if (!onlineManager.isOnline()) return;
+    void processPendingNotificationResponses();
     void flushPendingTokenDeactivations().catch((error: unknown) => {
       console.error('Could not flush queued push-device deactivations.', error);
     });
@@ -324,6 +385,15 @@ export function installPushNotificationLifecycle(): () => void {
           console.error('Could not verify push registration after reconnect.', error);
         },
       );
+    }
+  });
+  const unsubscribeAuth = useAuthStore.subscribe((state, previousState) => {
+    if (
+      state.isHydrated &&
+      state.accessToken &&
+      state.accessToken !== previousState.accessToken
+    ) {
+      void processPendingNotificationResponses();
     }
   });
 
@@ -340,5 +410,6 @@ export function installPushNotificationLifecycle(): () => void {
     pushTokenSubscription.remove();
     responseSubscription.remove();
     unsubscribeOnline();
+    unsubscribeAuth();
   };
 }
