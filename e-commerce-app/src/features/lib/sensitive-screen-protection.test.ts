@@ -92,6 +92,82 @@ describe('sensitive screen protection', () => {
     );
   });
 
+  it('reports protection failure so routes can keep sensitive content hidden', async () => {
+    const screenCapture = createScreenCapture();
+    const reportError = vi.fn();
+    const onStatus = vi.fn();
+    screenCapture.preventScreenCaptureAsync.mockRejectedValueOnce(
+      new Error('Native protection unavailable'),
+    );
+    const protection = createScreenProtectionManager(
+      'ios',
+      screenCapture,
+      reportError,
+    );
+
+    protection.acquireScreenProtection('checkout', onStatus);
+
+    await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith('failed'));
+    expect(reportError).toHaveBeenCalledWith(
+      'Could not protect sensitive screen "checkout".',
+      expect.any(Error),
+    );
+  });
+
+  it('re-enables capture protection after a failed release instead of assuming it stayed active', async () => {
+    const screenCapture = createScreenCapture();
+    screenCapture.allowScreenCaptureAsync.mockRejectedValueOnce(
+      new Error('Native release failed'),
+    );
+    const protection = createScreenProtectionManager('ios', screenCapture);
+    const release = protection.acquireScreenProtection('orders');
+
+    await vi.waitFor(() =>
+      expect(screenCapture.preventScreenCaptureAsync).toHaveBeenCalledOnce(),
+    );
+    release();
+    await vi.waitFor(() =>
+      expect(screenCapture.allowScreenCaptureAsync).toHaveBeenCalledOnce(),
+    );
+
+    const onStatus = vi.fn();
+    protection.acquireScreenProtection('orders', onStatus);
+    await vi.waitFor(() =>
+      expect(screenCapture.preventScreenCaptureAsync).toHaveBeenCalledTimes(2),
+    );
+    expect(onStatus).toHaveBeenLastCalledWith('protected');
+  });
+
+  it('keeps a reacquired screen hidden while native capture protection is being released', async () => {
+    const screenCapture = createScreenCapture();
+    let resolveRelease!: () => void;
+    screenCapture.allowScreenCaptureAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRelease = resolve;
+        }),
+    );
+    const protection = createScreenProtectionManager('ios', screenCapture);
+    const releaseFirst = protection.acquireScreenProtection('profile');
+
+    await vi.waitFor(() =>
+      expect(screenCapture.preventScreenCaptureAsync).toHaveBeenCalledOnce(),
+    );
+    releaseFirst();
+    await vi.waitFor(() =>
+      expect(screenCapture.allowScreenCaptureAsync).toHaveBeenCalledOnce(),
+    );
+
+    const onStatus = vi.fn();
+    protection.acquireScreenProtection('profile', onStatus);
+    expect(onStatus).toHaveBeenLastCalledWith('pending');
+    resolveRelease();
+    await vi.waitFor(() =>
+      expect(screenCapture.preventScreenCaptureAsync).toHaveBeenCalledTimes(2),
+    );
+    expect(onStatus).toHaveBeenLastCalledWith('protected');
+  });
+
   it('keeps iOS app-switcher protection enabled until the last owner releases it', async () => {
     const screenCapture = createScreenCapture();
     const protection = createScreenProtectionManager(
@@ -117,6 +193,29 @@ describe('sensitive screen protection', () => {
       expect(
         screenCapture.disableAppSwitcherProtectionAsync,
       ).toHaveBeenCalledOnce(),
+    );
+  });
+
+  it('exposes app-switcher protection failure for fail-closed sensitive routes', async () => {
+    const screenCapture = createScreenCapture();
+    const reportError = vi.fn();
+    screenCapture.enableAppSwitcherProtectionAsync.mockRejectedValueOnce(
+      new Error('Native preview protection unavailable'),
+    );
+    const protection = createScreenProtectionManager(
+      'ios',
+      screenCapture,
+      reportError,
+    );
+
+    protection.acquireAppSwitcherProtection();
+
+    await vi.waitFor(() =>
+      expect(protection.getAppSwitcherProtectionStatus()).toBe('failed'),
+    );
+    expect(reportError).toHaveBeenCalledWith(
+      'Could not protect the app-switcher preview.',
+      expect.any(Error),
     );
   });
 

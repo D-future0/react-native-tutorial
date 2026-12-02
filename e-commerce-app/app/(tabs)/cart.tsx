@@ -14,13 +14,14 @@ import Button from '../../src/components/Button';
 import CartItem from '../../src/components/CartItem';
 import EmptyState from '../../src/components/EmptyState';
 import LoadingState from '../../src/components/LoadingState';
+import SensitiveScreenFallback from '../../src/components/SensitiveScreenFallback';
 import { cartProductsQueryKey } from '../../src/features/cart/background-refresh';
 import { useCartStore } from '../../src/features/cart/store';
 import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
 import { formatPrice, theme } from '../../src/theme';
 
 export default function CartScreen() {
-  useSensitiveScreenProtection('cart');
+  const protectionStatus = useSensitiveScreenProtection('cart');
   const items = useCartStore((state) => state.items);
   const isHydrated = useCartStore((state) => state.isHydrated);
   const updateQuantity = useCartStore((state) => state.updateQuantity);
@@ -42,6 +43,15 @@ export default function CartScreen() {
     [items],
   );
   const itemCount = items.reduce((total, item) => total + item.quantity, 0);
+
+  if (protectionStatus !== 'protected') {
+    return (
+      <SensitiveScreenFallback
+        status={protectionStatus}
+        onExit={() => router.replace('/')}
+      />
+    );
+  }
 
   if (!isHydrated) {
     return (

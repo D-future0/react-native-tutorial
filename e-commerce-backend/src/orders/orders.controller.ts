@@ -33,6 +33,18 @@ export class OrdersController {
     return this.ordersService.findAll(request.user.sub);
   }
 
+  @Get('idempotency/:key')
+  findByIdempotencyKey(
+    @Param('key', new ZodValidationPipe(idempotencyKeySchema))
+    idempotencyKey: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<Order> {
+    return this.ordersService.findByIdempotencyKey(
+      idempotencyKey,
+      request.user.sub,
+    );
+  }
+
   @Post()
   create(
     @Body(new ZodValidationPipe(orderCreateSchema))

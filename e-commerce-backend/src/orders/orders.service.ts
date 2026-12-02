@@ -51,6 +51,27 @@ export class OrdersService {
     return this.deserialize(order);
   }
 
+  async findByIdempotencyKey(
+    key: string,
+    userId: string,
+  ): Promise<Order> {
+    const request = await this.prisma.orderIdempotency.findUnique({
+      where: { userId_key: { userId, key } },
+    });
+    if (!request?.orderId) {
+      throw new NotFoundException('Order not found');
+    }
+
+    const order = await this.prisma.order.findFirst({
+      where: { id: request.orderId, userId },
+    });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    return this.deserialize(order);
+  }
+
   async create(
     body: OrderCreateInput,
     userId: string,

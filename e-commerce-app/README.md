@@ -50,13 +50,18 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   seven days. Cached details remain visible offline with a stale/offline notice;
   authentication and order queries are not persisted.
 - The bag remains local and persistent, but checkout is online-only. Orders are
-  not queued or automatically retried; reconnect and explicitly submit after
-  reviewing current prices and stock. Stock conflicts refresh the saved bag
-  data before another attempt.
+  not queued while offline; reconnect and explicitly submit after reviewing
+  current prices and stock. Stock conflicts refresh the saved bag data before
+  another attempt.
 - Order submissions send a server-enforced idempotency key. A retry of the same
-  request while checkout remains open reuses the key, so an ambiguous response
-  cannot create a duplicate order. Order-status recovery after app termination
-  remains a production requirement before customer checkout.
+  request reuses the key, so an ambiguous response cannot create a duplicate
+  order. The exact pending request is saved before submission (SecureStore on
+  native, AsyncStorage on web). On returning to checkout, the app checks the
+  authenticated server record by key; if the order exists it restores the
+  confirmation, and if not it offers a retry using that same request and key.
+  The saved request includes the delivery address. Browser AsyncStorage does
+  not provide native SecureStore protections. A pending checkout is tied to its
+  original account and must be resolved before placing another order.
 - Register and sign in with the backend. The access/refresh token pair is stored
   as one SecureStore record on Android/iOS and restored and refreshed on startup.
   Browsers use a single AsyncStorage record because Expo SecureStore is not
@@ -83,6 +88,9 @@ focused: profile, bag, checkout, and order history. Android uses the native
 screen-capture prevention flag, which also protects app-switcher previews. iOS
 blocks screenshots and recordings on protected routes and blurs the app preview
 in the app switcher. Protection is released when a protected route loses focus.
+Sensitive content stays hidden until native protection is confirmed; if
+screen-capture or iOS app-switcher protection fails, the route shows a safe
+fallback instead.
 Web does not provide equivalent native screenshot or app-switcher protection;
 do not treat browser screens as protected by this feature.
 
@@ -114,7 +122,9 @@ npx tsc --noEmit
 - Double-tap checkout and verify only one request is sent. Simulate a lost
   response while checkout remains open, retry, and verify the same idempotency
   key returns the original order without decrementing stock twice.
-- If the app is terminated after an ambiguous submission, verify whether the
-  order exists before starting a new checkout. The client does not persist the
-  pending key across app termination; an order-status recovery flow remains a
-  production requirement.
+- Terminate the app after an ambiguous submission, reopen checkout, and verify
+  the order is recovered by its persisted idempotency key or safely retried with
+  the exact same request. Confirm another signed-in account cannot recover or
+  resubmit that pending request.
+- Reject the native screen-capture and iOS app-switcher protection APIs in a
+  test build and verify protected routes keep their sensitive content hidden.

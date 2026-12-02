@@ -18,6 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../src/components/Button';
 import ErrorState from '../../src/components/ErrorState';
 import LoadingState from '../../src/components/LoadingState';
+import SensitiveScreenFallback from '../../src/components/SensitiveScreenFallback';
 import {
   deleteProfileImage,
   fetchCurrentUser,
@@ -54,7 +55,7 @@ type ImageUploadStage = 'idle' | 'processing' | 'uploading';
 type AvatarModal = 'actions' | 'confirm-delete' | 'viewer' | null;
 
 export default function ProfileScreen() {
-  useSensitiveScreenProtection('profile');
+  const protectionStatus = useSensitiveScreenProtection('profile');
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((state) => state.accessToken);
   const setAccessToken = useAuthStore((state) => state.setAccessToken);
@@ -306,6 +307,15 @@ export default function ProfileScreen() {
 
   function cancelUpload() {
     uploadController.current?.abort();
+  }
+
+  if (protectionStatus !== 'protected') {
+    return (
+      <SensitiveScreenFallback
+        status={protectionStatus}
+        onExit={() => router.replace('/')}
+      />
+    );
   }
 
   return (

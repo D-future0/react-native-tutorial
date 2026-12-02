@@ -18,7 +18,6 @@ const idempotencyKey = '48d7b05e-9543-4f54-b31f-20be1e842a00';
 
 function createService(products = [product], stockUpdateCount = 1) {
   const orderFindMany = vi.fn().mockResolvedValue([]);
-  const orderFindFirst = vi.fn().mockResolvedValue(null);
   let savedIdempotency: {
     userId: string;
     key: string;
@@ -32,6 +31,13 @@ function createService(products = [product], stockUpdateCount = 1) {
     deliveryAddress: string | null;
     userId: string;
   } | null = null;
+  const orderFindFirst = vi
+    .fn()
+    .mockImplementation(async ({ where }: { where: { id: string; userId: string } }) =>
+      createdOrder?.id === where.id && createdOrder.userId === where.userId
+        ? createdOrder
+        : null,
+    );
   const idempotencyFindUnique = vi
     .fn()
     .mockImplementation(async () => savedIdempotency);
@@ -248,6 +254,49 @@ describe('OrdersService', () => {
     expect(orderFindFirst.mock.calls[0]?.[0]).toEqual({
       where: { id: 'order-1', userId: 'user-2' },
     });
+  });
+
+  it('recovers an order by its user-scoped idempotency key', async () => {
+    const { service, prisma, orderFindFirst } = createService();
+    const order = await service.create(
+      {
+        items: [{ productId: product.id, quantity: 1 }],
+        expectedTotalCents: product.priceCents,
+        deliveryAddress: '1 Market Street, San Francisco',
+      },
+      'user-1',
+      idempotencyKey,
+    );
+
+    const recovered = await service.findByIdempotencyKey(
+      idempotencyKey,
+      'user-1',
+    );
+
+    expect(recovered).toEqual(order);
+    expect(prisma.orderIdempotency.findUnique).toHaveBeenLastCalledWith({
+      where: { userId_key: { userId: 'user-1', key: idempotencyKey } },
+    });
+    expect(orderFindFirst).toHaveBeenLastCalledWith({
+      where: { id: order.id, userId: 'user-1' },
+    });
+  });
+
+  it('does not disclose an idempotency key belonging to another user', async () => {
+    const { service } = createService();
+    await service.create(
+      {
+        items: [{ productId: product.id, quantity: 1 }],
+        expectedTotalCents: product.priceCents,
+        deliveryAddress: '1 Market Street, San Francisco',
+      },
+      'user-1',
+      idempotencyKey,
+    );
+
+    await expect(
+      service.findByIdempotencyKey(idempotencyKey, 'user-2'),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('rejects client-supplied prices and invalid quantities', () => {

@@ -8,6 +8,16 @@ export function fetchOrders(
   return apiRequest<Order[]>('/orders', { token, signal });
 }
 
+export function fetchOrderByIdempotencyKey(
+  token: string,
+  idempotencyKey: string,
+): Promise<Order> {
+  return apiRequest<Order>(
+    `/orders/idempotency/${encodeURIComponent(idempotencyKey)}`,
+    { token },
+  );
+}
+
 export function createOrder(
   token: string,
   input: CreateOrderInput,

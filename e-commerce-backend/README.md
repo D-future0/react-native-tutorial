@@ -96,6 +96,7 @@ Product records include `id`, `name`, `description`, `priceCents`,
 | --- | --- | --- |
 | `GET` | `/orders` | List orders |
 | `POST` | `/orders` | Create an order |
+| `GET` | `/orders/idempotency/:key` | Recover an order by its idempotency key |
 | `GET` | `/orders/:id` | Get an order by ID |
 
 All order endpoints require `Authorization: Bearer <accessToken>` and only
@@ -106,7 +107,9 @@ order without decrementing inventory again; reusing a key with a different
 payload returns `409 Conflict`. Idempotency is committed atomically with order
 creation and retained until the user is deleted. Orders created before user
 ownership was added remain unassigned and are not exposed through these
-endpoints. Create an order by sending product IDs, positive integer quantities,
+endpoints. The idempotency lookup is also scoped to the authenticated user and
+returns `404 Not Found` when no completed order exists for that user's key.
+Create an order by sending product IDs, positive integer quantities,
 the expected total in cents, and a non-empty delivery address of up to 500
 characters. Product names, images, and prices are loaded from the database;
 client-supplied price fields are rejected. The backend calculates the total in

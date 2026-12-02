@@ -11,16 +11,26 @@ import Button from '../../src/components/Button';
 import EmptyState from '../../src/components/EmptyState';
 import ErrorState from '../../src/components/ErrorState';
 import LoadingState from '../../src/components/LoadingState';
+import SensitiveScreenFallback from '../../src/components/SensitiveScreenFallback';
 import { useAuthStore } from '../../src/features/auth/store';
 import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
 import { useOrders } from '../../src/features/orders/hooks';
 import { formatPrice, theme } from '../../src/theme';
 
 export default function OrdersScreen() {
-  useSensitiveScreenProtection('orders');
+  const protectionStatus = useSensitiveScreenProtection('orders');
   const { placed } = useLocalSearchParams<{ placed?: string }>();
   const accessToken = useAuthStore((state) => state.accessToken);
   const { data: orders, isLoading, isError, error, refetch } = useOrders();
+
+  if (protectionStatus !== 'protected') {
+    return (
+      <SensitiveScreenFallback
+        status={protectionStatus}
+        onExit={() => router.back()}
+      />
+    );
+  }
 
   if (!accessToken) {
     return (
