@@ -46,6 +46,18 @@ export const orderCreateSchema = z
 export type OrderCreateInput = z.infer<typeof orderCreateSchema>;
 export const orderIdSchema = z.string().trim().min(1);
 export const idempotencyKeySchema = z.string().uuid();
+export const orderStatusSchema = z.enum([
+  'confirmed',
+  'processing',
+  'shipped',
+  'delivered',
+  'cancelled',
+]);
+export const orderStatusUpdateSchema = z
+  .object({ status: orderStatusSchema })
+  .strict();
+export type OrderStatusInput = z.infer<typeof orderStatusSchema>;
+export type OrderStatusUpdateInput = z.infer<typeof orderStatusUpdateSchema>;
 
 export const devicePushRegistrationSchema = z
   .object({

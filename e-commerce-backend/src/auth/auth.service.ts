@@ -18,6 +18,7 @@ export interface PublicUser {
   id: string;
   email: string;
   createdAt: Date;
+  role: 'customer' | 'staff';
   avatarUrl?: string | null;
 }
 
@@ -48,7 +49,7 @@ export class AuthService {
           email: input.email,
           passwordHash: await hash(input.password, PASSWORD_HASH_ROUNDS),
         },
-        select: { id: true, email: true, createdAt: true },
+        select: { id: true, email: true, createdAt: true, role: true },
       });
     } catch (error) {
       if (
@@ -77,6 +78,7 @@ export class AuthService {
         id: user.id,
         email: user.email,
         createdAt: user.createdAt,
+        role: user.role,
         avatarUrl: user.avatarUrl,
       },
       undefined,
@@ -87,7 +89,13 @@ export class AuthService {
   async getProfile(userId: string): Promise<PublicUser> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, createdAt: true, avatarUrl: true },
+      select: {
+        id: true,
+        email: true,
+        createdAt: true,
+        role: true,
+        avatarUrl: true,
+      },
     });
 
     if (!user) {
@@ -111,6 +119,7 @@ export class AuthService {
                 id: true,
                 email: true,
                 createdAt: true,
+                role: true,
                 avatarUrl: true,
               },
             },

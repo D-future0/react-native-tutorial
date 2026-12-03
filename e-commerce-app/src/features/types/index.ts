@@ -1,3 +1,6 @@
+import type { OrderStatus } from '../orders/order-status';
+export type { OrderStatus } from '../orders/order-status';
+
 export interface Product {
   id: string;
   name: string;
@@ -37,12 +40,21 @@ export interface Order {
   id: string;
   items: OrderItem[];
   totalCents: number;
+  status: OrderStatus;
   deliveryAddress: string | null;
 }
+
+export interface StaffOrder extends Order {
+  createdAt: string;
+  customerEmail: string | null;
+}
+
+export type UserRole = 'customer' | 'staff';
 
 export interface User {
   id: string;
   email: string;
+  role: UserRole;
   createdAt: string;
   avatarUrl?: string | null;
 }

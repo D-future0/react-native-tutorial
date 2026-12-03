@@ -59,6 +59,7 @@ const user: User = {
   id: 'user-1',
   email: 'customer@example.com',
   createdAt: '2026-11-24T00:00:00.000Z',
+  role: 'customer',
 };
 
 const authResponse: AuthResponse = {

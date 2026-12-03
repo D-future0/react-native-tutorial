@@ -1,23 +1,18 @@
+import { isOrderStatus } from '../orders/order-status';
+import type { OrderStatus } from '../orders/order-status';
+
 export type ShoppiNotificationData =
   | {
       version: 1;
       type: 'order.status_changed';
       orderId: string;
-      status: 'confirmed' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
+      status: OrderStatus;
     }
   | {
       version: 1;
       type: 'product.back_in_stock';
       productId: string;
     };
-
-const ORDER_STATUSES = [
-  'confirmed',
-  'processing',
-  'shipped',
-  'delivered',
-  'cancelled',
-] as const;
 
 export type NotificationDestination =
   | { kind: 'order'; orderId: string }
@@ -52,10 +47,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128;
-}
-
-function isOrderStatus(value: unknown): value is (typeof ORDER_STATUSES)[number] {
-  return ORDER_STATUSES.some((status) => status === value);
 }
 
 function hasOnlyKeys(

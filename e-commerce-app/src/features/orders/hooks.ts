@@ -5,8 +5,13 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { useAuthStore } from '../auth/store';
-import { createOrder, fetchOrders } from './api';
-import type { CreateOrderInput } from '../types';
+import {
+  createOrder,
+  fetchOrders,
+  fetchStaffOrders,
+  updateOrderStatus,
+} from './api';
+import type { CreateOrderInput, OrderStatus } from '../types';
 
 export function useOrders(focusOrderId?: string) {
   const accessToken = useAuthStore((state) => state.accessToken);
@@ -22,6 +27,50 @@ export function useOrders(focusOrderId?: string) {
     enabled: Boolean(accessToken && userId),
     staleTime: focusOrderId ? 0 : 30_000,
     refetchOnMount: focusOrderId ? 'always' : true,
+  });
+}
+
+export function useStaffOrders() {
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const userId = useAuthStore((state) => state.userId);
+  const userRole = useAuthStore((state) => state.userRole);
+
+  return useQuery({
+    queryKey: ['staff-orders', userId ?? 'signed-out'],
+    queryFn: () => {
+      if (!accessToken) {
+        throw new Error('Sign in before managing orders.');
+      }
+      return fetchStaffOrders(accessToken);
+    },
+    enabled: Boolean(accessToken && userId && userRole === 'staff'),
+  });
+}
+
+export function useUpdateOrderStatus() {
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const userRole = useAuthStore((state) => state.userRole);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      orderId,
+      status,
+    }: {
+      orderId: string;
+      status: OrderStatus;
+    }) => {
+      if (!accessToken || userRole !== 'staff') {
+        throw new Error('Staff access is required to update order status.');
+      }
+      return updateOrderStatus(accessToken, orderId, status);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['staff-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['orders'] }),
+      ]);
+    },
   });
 }
 

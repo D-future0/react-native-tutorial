@@ -6,6 +6,7 @@ import { AppService } from './app.service.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
 import { JwtAuthGuard } from './auth/jwt-auth.guard.js';
+import { StaffGuard } from './auth/staff.guard.js';
 import { ProductsController } from './products/products.controller.js';
 import { OrdersController } from './orders/orders.controller.js';
 import { OrdersService } from './orders/orders.service.js';
@@ -51,6 +52,7 @@ import { NotificationsService } from './notifications/notifications.service.js';
     AppService,
     AuthService,
     JwtAuthGuard,
+    StaffGuard,
     OrdersService,
     PrismaService,
     ProductsService,

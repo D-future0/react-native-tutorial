@@ -15,6 +15,12 @@ const product = {
   imageUrl: 'https://example.com/product.jpg',
 };
 const idempotencyKey = '48d7b05e-9543-4f54-b31f-20be1e842a00';
+type TestOrderStatus =
+  | 'confirmed'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
 
 function createService(products = [product], stockUpdateCount = 1) {
   const orderFindMany = vi.fn().mockResolvedValue([]);
@@ -28,9 +34,32 @@ function createService(products = [product], stockUpdateCount = 1) {
     id: string;
     items: string;
     totalCents: number;
+    status: TestOrderStatus;
     deliveryAddress: string | null;
     userId: string;
+    createdAt: Date;
   } | null = null;
+  const orderUpdateMany = vi
+    .fn()
+    .mockImplementation(
+      async ({
+        where,
+        data,
+      }: {
+        where: { id: string; status: string };
+        data: { status: TestOrderStatus };
+      }) => {
+        if (
+          !createdOrder ||
+          createdOrder.id !== where.id ||
+          createdOrder.status !== where.status
+        ) {
+          return { count: 0 };
+        }
+        createdOrder = { ...createdOrder, status: data.status };
+        return { count: 1 };
+      },
+    );
   const orderFindFirst = vi
     .fn()
     .mockImplementation(async ({ where }: { where: { id: string; userId: string } }) =>
@@ -38,6 +67,9 @@ function createService(products = [product], stockUpdateCount = 1) {
         ? createdOrder
         : null,
     );
+  const orderFindUnique = vi
+    .fn()
+    .mockImplementation(async () => createdOrder);
   const idempotencyFindUnique = vi
     .fn()
     .mockImplementation(async () => savedIdempotency);
@@ -48,10 +80,15 @@ function createService(products = [product], stockUpdateCount = 1) {
     },
     order: {
       create: vi.fn().mockImplementation(async ({ data }) => {
-        createdOrder = { id: 'order-1', ...data };
+        createdOrder = {
+          id: 'order-1',
+          status: 'confirmed',
+          createdAt: new Date(),
+          ...data,
+        };
         return createdOrder;
       }),
-      findUnique: vi.fn().mockImplementation(async () => createdOrder),
+      findUnique: orderFindUnique,
     },
     orderIdempotency: {
       findUnique: idempotencyFindUnique,
@@ -75,7 +112,8 @@ function createService(products = [product], stockUpdateCount = 1) {
     order: {
       findMany: orderFindMany,
       findFirst: orderFindFirst,
-      findUnique: vi.fn().mockImplementation(async () => createdOrder),
+      findUnique: orderFindUnique,
+      updateMany: orderUpdateMany,
     },
     orderIdempotency: { findUnique: idempotencyFindUnique },
     $transaction: transactionMock,
@@ -85,6 +123,8 @@ function createService(products = [product], stockUpdateCount = 1) {
     service: new OrdersService(prisma),
     prisma,
     orderFindMany,
+    orderUpdateMany,
+    orderFindUnique,
     orderFindFirst,
     transaction,
     transactionMock,
@@ -246,6 +286,7 @@ describe('OrdersService', () => {
     await service.findAll('user-1');
     expect(orderFindMany.mock.calls[0]?.[0]).toEqual({
       where: { userId: 'user-1' },
+      orderBy: { createdAt: 'desc' },
     });
 
     await expect(service.findOne('order-1', 'user-2')).rejects.toBeInstanceOf(
@@ -254,6 +295,48 @@ describe('OrdersService', () => {
     expect(orderFindFirst.mock.calls[0]?.[0]).toEqual({
       where: { id: 'order-1', userId: 'user-2' },
     });
+  });
+
+  it('updates order status through an allowed sequential transition', async () => {
+    const { service, orderUpdateMany, orderFindUnique } =
+      createService();
+    const order = await service.create(
+      {
+        items: [{ productId: product.id, quantity: 1 }],
+        expectedTotalCents: product.priceCents,
+        deliveryAddress: '1 Market Street, San Francisco',
+      },
+      'user-1',
+      idempotencyKey,
+    );
+    await expect(
+      service.updateStatus(order.id, 'processing'),
+    ).resolves.toMatchObject({ id: order.id, status: 'processing' });
+    expect(orderUpdateMany).toHaveBeenCalledWith({
+      where: { id: order.id, status: 'confirmed' },
+      data: { status: 'processing' },
+    });
+    expect(orderFindUnique).toHaveBeenLastCalledWith({
+      where: { id: order.id },
+    });
+  });
+
+  it('rejects skipping or reversing an order status', async () => {
+    const { service, orderUpdateMany } = createService();
+    const order = await service.create(
+      {
+        items: [{ productId: product.id, quantity: 1 }],
+        expectedTotalCents: product.priceCents,
+        deliveryAddress: '1 Market Street, San Francisco',
+      },
+      'user-1',
+      idempotencyKey,
+    );
+
+    await expect(
+      service.updateStatus(order.id, 'shipped'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(orderUpdateMany).not.toHaveBeenCalled();
   });
 
   it('recovers an order by its user-scoped idempotency key', async () => {

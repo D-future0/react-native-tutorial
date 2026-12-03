@@ -38,7 +38,10 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
 - Enter a delivery address manually or explicitly request a device location
   suggestion. The app does not store or send coordinates, and location
   suggestions should be checked before submitting the server-validated address.
-- View only orders associated with the signed-in account.
+- View only orders associated with the signed-in account. Order history cache
+  keys are scoped to the stable user ID and cleared when the session changes.
+  Order cards show the current status and its progress through confirmed,
+  processing, shipped, and delivered; cancelled orders are marked separately.
 - Tap the profile avatar to add or view a photo. The Edit photo menu offers the
   camera, gallery, and deletion of the saved profile photo. JPEG uploads are
   resized to a 1024-pixel maximum and compressed before upload; progress,
@@ -116,6 +119,22 @@ with missing, invalid, or unexpected fields, and unknown versions or event
 types, are ignored. The app-side contract and registration lifecycle are
 implemented; a backend notification sender and delivery schedule are not part
 of this stage.
+
+## Staff order management
+
+The profile screen shows **Manage customer orders** only to accounts whose
+backend role is `staff`. New accounts are always customers. Promote a trusted
+account through controlled database access after applying migrations:
+
+```sql
+UPDATE "User" SET "role" = 'staff' WHERE "email" = 'trusted@example.com';
+```
+
+Sign out and back in after promotion so the app receives the updated role.
+Staff can move orders through Confirmed → Processing → Shipped → Delivered;
+orders may be cancelled while Confirmed or Processing. Completed and cancelled
+orders are terminal. These transitions are enforced by the backend, which
+checks the user's current database role on every management request.
 
 ## Lifecycle, session recovery, and privacy
 

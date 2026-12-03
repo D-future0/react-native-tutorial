@@ -17,6 +17,10 @@ import SensitiveScreenFallback from '../../src/components/SensitiveScreenFallbac
 import { useAuthStore } from '../../src/features/auth/store';
 import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
 import { useOrders } from '../../src/features/orders/hooks';
+import {
+  ORDER_PROGRESS_STATUSES,
+  ORDER_STATUS_LABELS,
+} from '../../src/features/orders/order-status';
 import { formatPrice, theme } from '../../src/theme';
 
 export default function OrdersScreen() {
@@ -164,6 +168,62 @@ export default function OrdersScreen() {
                   </View>
                   <Text style={styles.orderTotal}>{formatPrice(order.totalCents)}</Text>
                 </View>
+                <View style={styles.statusRow}>
+                  <Text style={styles.statusLabel}>ORDER STATUS</Text>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      order.status === 'cancelled'
+                        ? styles.cancelledBadge
+                        : styles.activeBadge,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusText,
+                        order.status === 'cancelled'
+                          ? styles.cancelledText
+                          : styles.activeText,
+                      ]}
+                    >
+                      {ORDER_STATUS_LABELS[order.status]}
+                    </Text>
+                  </View>
+                </View>
+                {order.status === 'cancelled' ? (
+                  <Text style={styles.cancelledNote}>
+                    This order was cancelled.
+                  </Text>
+                ) : (
+                  <View
+                    accessibilityLabel={`Order status: ${ORDER_STATUS_LABELS[order.status]}`}
+                    accessibilityRole="progressbar"
+                    accessibilityValue={{
+                      min: 0,
+                      max: 100,
+                      now:
+                        ((ORDER_PROGRESS_STATUSES.indexOf(order.status) +
+                          1) /
+                          ORDER_PROGRESS_STATUSES.length) *
+                        100,
+                    }}
+                    style={styles.progressTrack}
+                  >
+                    <View
+                      style={[
+                        styles.progressFill,
+                        {
+                          width: `${
+                            ((ORDER_PROGRESS_STATUSES.indexOf(order.status) +
+                              1) /
+                              ORDER_PROGRESS_STATUSES.length) *
+                            100
+                          }%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                )}
                 <View style={styles.divider} />
                 {order.items.map((item, index) => (
                   <View key={`${item.productId}-${index}`} style={styles.itemRow}>
@@ -238,6 +298,37 @@ const styles = StyleSheet.create({
   orderLabel: { color: theme.colors.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.3 },
   orderId: { marginTop: 4, color: theme.colors.ink, fontSize: 14, fontWeight: '700' },
   orderTotal: { color: theme.colors.primary, fontSize: 15, fontWeight: '800' },
+  statusRow: {
+    marginTop: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  statusLabel: {
+    color: theme.colors.muted,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: theme.radius.pill },
+  activeBadge: { backgroundColor: '#E8EFE7' },
+  cancelledBadge: { backgroundColor: '#FBE9E7' },
+  statusText: { fontSize: 11, fontWeight: '700' },
+  activeText: { color: theme.colors.success },
+  cancelledText: { color: theme.colors.danger },
+  progressTrack: {
+    height: 5,
+    marginTop: 10,
+    overflow: 'hidden',
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.line,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.success,
+  },
+  cancelledNote: { marginTop: 8, color: theme.colors.danger, fontSize: 12 },
   divider: { height: StyleSheet.hairlineWidth, marginVertical: 13, backgroundColor: theme.colors.line },
   itemRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 4 },
   itemName: { flex: 1, color: theme.colors.ink, fontSize: 13 },

@@ -90,6 +90,11 @@ pnpm run start:prod
 Product records include `id`, `name`, `description`, `priceCents`,
 `stockQuantity`, `imageUrl`, `createdAt`, and `updatedAt`.
 
+Orders include a `status` field. New and existing orders default to
+`confirmed`. Allowed transitions are Confirmed → Processing → Shipped →
+Delivered; staff may cancel Confirmed or Processing orders. Delivered and
+Cancelled are terminal; Shipped may only advance to Delivered.
+
 ### Orders
 
 | Method | Path | Description |
@@ -130,6 +135,26 @@ submit again after a conflict.
 Include a fresh key for a new intentional order. Retain the same key when
 retrying a request whose outcome is unknown.
 
+### Staff order management
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/orders/manage` | List orders with customer emails (staff only) |
+| `PATCH` | `/orders/:id/status` | Advance/cancel an order using an allowed transition (staff only) |
+
+Both routes require a valid Bearer token and a current `staff` role in the
+database. New users default to `customer`; there is no public role-promotion
+endpoint. After applying migrations, grant staff access only to trusted users
+through controlled database access:
+
+```sql
+UPDATE "User" SET "role" = 'staff' WHERE "email" = 'trusted@example.com';
+```
+
+The update body is `{ "status": "processing" }`, with `status` one of
+`confirmed`, `processing`, `shipped`, `delivered`, or `cancelled`. The server
+rejects invalid transitions and conflicting concurrent updates.
+
 ### Authentication
 
 | Method | Path | Description |
@@ -169,6 +194,7 @@ family. Logout revokes the entire family associated with the submitted token,
 including when it is an already-rotated token. Access tokens remain valid until
 their one-hour expiry. Send the access token as
 `Authorization: Bearer <accessToken>` to access `/auth/me` and the order endpoints.
+The public user object includes `role` (`customer` or `staff`).
 
 ### Push device registrations
 

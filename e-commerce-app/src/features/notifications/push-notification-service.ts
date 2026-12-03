@@ -23,8 +23,11 @@ import {
   saveDeviceRegistration,
 } from './device-registration-storage';
 import { resolveNotificationDestination } from './notification-contract';
+import { retryWithBackoff } from './retry-with-backoff';
 
 let deactivationFlushInFlight: Promise<void> | null = null;
+let rotatedTokenSyncInFlight: Promise<void> | null = null;
+let hasPendingRotatedTokenSync = false;
 const startupSyncs = new Map<string, Promise<void>>();
 const tokenRegistrations = new Map<string, Promise<void>>();
 let lastHandledNotificationId: string | null = null;
@@ -176,9 +179,59 @@ export function registerDeviceOnAuthenticatedStartup(
   return operation;
 }
 
-async function syncRotatedNativeToken(accessToken: string): Promise<void> {
+async function syncRotatedNativeToken(): Promise<boolean> {
+  const accessToken = useAuthStore.getState().accessToken;
+  if (!accessToken) return false;
   const user = await fetchCurrentUser(accessToken);
+  if (useAuthStore.getState().accessToken !== accessToken) return false;
   await registerCurrentUser(accessToken, user.id, false);
+  return useAuthStore.getState().accessToken === accessToken;
+}
+
+function flushPendingRotatedTokenSync(): Promise<void> {
+  if (
+    rotatedTokenSyncInFlight ||
+    !hasPendingRotatedTokenSync ||
+    !onlineManager.isOnline() ||
+    !useAuthStore.getState().accessToken
+  ) {
+    return rotatedTokenSyncInFlight ?? Promise.resolve();
+  }
+
+  const startingAccessToken = useAuthStore.getState().accessToken;
+  let retryAfterSessionChange = false;
+  const operation = retryWithBackoff(
+    syncRotatedNativeToken,
+    [1_000, 3_000, 10_000, 30_000],
+    () =>
+      onlineManager.isOnline() &&
+      Boolean(useAuthStore.getState().accessToken),
+  )
+    .then((synced) => {
+      if (synced) hasPendingRotatedTokenSync = false;
+      else {
+        const currentAccessToken = useAuthStore.getState().accessToken;
+        retryAfterSessionChange = Boolean(
+          currentAccessToken &&
+            currentAccessToken !== startingAccessToken,
+        );
+      }
+    })
+    .catch((error: unknown) => {
+      console.warn(
+        'Could not sync the rotated Expo push token yet; it will retry when connectivity or session state changes.',
+        error,
+      );
+    })
+    .finally(() => {
+      rotatedTokenSyncInFlight = null;
+      if (retryAfterSessionChange) {
+        void flushPendingRotatedTokenSync();
+      }
+    });
+
+  rotatedTokenSyncInFlight = operation;
+  return operation;
 }
 
 export async function prepareDeviceDeactivationForLogout(
@@ -362,11 +415,8 @@ export function installPushNotificationLifecycle(): () => void {
   });
 
   const pushTokenSubscription = Notifications.addPushTokenListener(() => {
-    const accessToken = useAuthStore.getState().accessToken;
-    if (!accessToken) return;
-    void syncRotatedNativeToken(accessToken).catch((error: unknown) => {
-      console.error('Could not sync the rotated Expo push token.', error);
-    });
+    hasPendingRotatedTokenSync = true;
+    void flushPendingRotatedTokenSync();
   });
   const responseSubscription =
     Notifications.addNotificationResponseReceivedListener(
@@ -374,6 +424,7 @@ export function installPushNotificationLifecycle(): () => void {
     );
   const unsubscribeOnline = onlineManager.subscribe(() => {
     if (!onlineManager.isOnline()) return;
+    void flushPendingRotatedTokenSync();
     void processPendingNotificationResponses();
     void flushPendingTokenDeactivations().catch((error: unknown) => {
       console.error('Could not flush queued push-device deactivations.', error);
@@ -393,6 +444,7 @@ export function installPushNotificationLifecycle(): () => void {
       state.accessToken &&
       state.accessToken !== previousState.accessToken
     ) {
+      void flushPendingRotatedTokenSync();
       void processPendingNotificationResponses();
     }
   });

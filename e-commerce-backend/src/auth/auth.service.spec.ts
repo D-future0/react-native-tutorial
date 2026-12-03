@@ -7,6 +7,7 @@ const user = {
   id: 'user-1',
   email: 'customer@example.com',
   createdAt: now,
+  role: 'customer' as const,
 };
 const activeSession = {
   id: 'session-1',

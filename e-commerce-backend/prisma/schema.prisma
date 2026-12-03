@@ -8,6 +8,19 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+enum UserRole {
+  customer
+  staff
+}
+
+enum OrderStatus {
+  confirmed
+  processing
+  shipped
+  delivered
+  cancelled
+}
+
 model Product {
   id            String   @id @default(cuid())
   name          String
@@ -20,14 +33,15 @@ model Product {
 }
 
 model Order {
-  id         String   @id @default(cuid())
-  items      String
-  totalCents Int
+  id              String      @id @default(cuid())
+  items           String
+  totalCents      Int
+  status          OrderStatus @default(confirmed)
   deliveryAddress String?
-  userId     String?
-  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  userId          String?
+  user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 }
 
 model OrderIdempotency {
@@ -44,15 +58,16 @@ model OrderIdempotency {
 }
 
 model User {
-  id                         String         @id @default(cuid())
-  email                      String         @unique
+  id                         String             @id @default(cuid())
+  email                      String             @unique
   passwordHash               String
   avatarUrl                  String?
   avatarPublicId             String?
   avatarOperationId          String?
   avatarOperationHeartbeatAt DateTime?
-  createdAt                  DateTime       @default(now())
-  updatedAt                  DateTime       @updatedAt
+  role                       UserRole           @default(customer)
+  createdAt                  DateTime           @default(now())
+  updatedAt                  DateTime           @updatedAt
   orders                     Order[]
   orderIdempotencies         OrderIdempotency[]
   refreshTokens              RefreshToken[]
@@ -63,16 +78,16 @@ model User {
 }
 
 model DevicePushToken {
-  id                    String    @id @default(cuid())
-  userId                String?
-  user                  User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
-  expoPushToken         String    @unique
-  platform              String
-  isActive              Boolean   @default(true)
-  revocationSecretHash  String
-  lastSeenAt            DateTime  @default(now())
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  id                   String   @id @default(cuid())
+  userId               String?
+  user                 User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  expoPushToken        String   @unique
+  platform             String
+  isActive             Boolean  @default(true)
+  revocationSecretHash String
+  lastSeenAt           DateTime @default(now())
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
   @@index([userId, isActive])
 }
@@ -97,7 +112,7 @@ model RefreshToken {
   userId    String
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   sessionId String
-  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   revokedAt DateTime?
   createdAt DateTime  @default(now())
@@ -108,12 +123,12 @@ model RefreshToken {
 }
 
 model AvatarAssetCleanup {
-  publicId       String   @id
-  userId         String
-  createdAt      DateTime @default(now())
-  attempts       Int      @default(0)
-  nextAttemptAt  DateTime @default(now())
-  lastError      String?
+  publicId      String   @id
+  userId        String
+  createdAt     DateTime @default(now())
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError     String?
 
   @@index([nextAttemptAt])
   @@index([userId])

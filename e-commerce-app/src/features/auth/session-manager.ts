@@ -88,7 +88,11 @@ export async function establishSession(
     }
     useAuthStore
       .getState()
-      .setAuthenticatedSession(authResponse.accessToken, authResponse.user.id);
+      .setAuthenticatedSession(
+        authResponse.accessToken,
+        authResponse.user.id,
+        authResponse.user.role,
+      );
   });
 }
 
@@ -105,7 +109,9 @@ export async function restoreSession(): Promise<string | null> {
   try {
     const user = await fetchCurrentUser(accessToken, undefined, false);
     if (!isSessionCurrent(generation)) return null;
-    useAuthStore.getState().setAuthenticatedSession(accessToken, user.id);
+    useAuthStore
+      .getState()
+      .setAuthenticatedSession(accessToken, user.id, user.role);
     return isSessionCurrent(generation) ? accessToken : null;
   } catch (error) {
     if (!isSessionCurrent(generation)) return null;
@@ -138,7 +144,11 @@ export async function restoreSession(): Promise<string | null> {
     if (!isSessionCurrent(generation)) return null;
     useAuthStore
       .getState()
-      .setAuthenticatedSession(refreshedAccessToken, user.id);
+      .setAuthenticatedSession(
+        refreshedAccessToken,
+        user.id,
+        user.role,
+      );
   } catch (error) {
     if (error instanceof SessionOperationCancelledError) return null;
     if (error instanceof ApiError && error.status === 401) {
@@ -272,6 +282,7 @@ async function rotateTokens(
         .setAuthenticatedSession(
           authResponse.accessToken,
           authResponse.user.id,
+          authResponse.user.role,
         );
     }
   });

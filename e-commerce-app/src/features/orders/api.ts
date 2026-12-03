@@ -1,11 +1,32 @@
 import { apiRequest } from '../lib/api-client';
-import type { CreateOrderInput, Order } from '../types';
+import type {
+  CreateOrderInput,
+  Order,
+  OrderStatus,
+  StaffOrder,
+} from '../types';
 
 export function fetchOrders(
   token: string,
   signal?: AbortSignal,
 ): Promise<Order[]> {
   return apiRequest<Order[]>('/orders', { token, signal });
+}
+
+export function fetchStaffOrders(token: string): Promise<StaffOrder[]> {
+  return apiRequest<StaffOrder[]>('/orders/manage', { token });
+}
+
+export function updateOrderStatus(
+  token: string,
+  orderId: string,
+  status: OrderStatus,
+): Promise<Order> {
+  return apiRequest<Order>(`/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    token,
+    body: { status },
+  });
 }
 
 export function fetchOrderByIdempotencyKey(

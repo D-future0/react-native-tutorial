@@ -59,6 +59,7 @@ export default function ProfileScreen() {
   const protectionStatus = useSensitiveScreenProtection('profile');
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((state) => state.accessToken);
+  const userRole = useAuthStore((state) => state.userRole);
   const setAccessToken = useAuthStore((state) => state.setAccessToken);
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
@@ -482,6 +483,14 @@ export default function ProfileScreen() {
               <Text style={styles.accountNote}>
                 Your account is ready for all the things you find here.
               </Text>
+              {userRole === 'staff' ? (
+                <Button
+                  title="Manage customer orders"
+                  variant="secondary"
+                  onPress={() => router.push('/staff/orders')}
+                  style={styles.staffOrdersButton}
+                />
+              ) : null}
               {formError ? <Text style={styles.error}>{formError}</Text> : null}
               <Button
                 title="Sign out"
@@ -929,5 +938,6 @@ const styles = StyleSheet.create({
   accountEmail: { marginTop: 5, color: theme.colors.ink, fontSize: 17, fontWeight: '700' },
   accountNote: { marginTop: 7, color: theme.colors.muted, fontSize: 12, textAlign: 'center', lineHeight: 18 },
   signOut: { width: '100%', marginTop: 19 },
+  staffOrdersButton: { marginTop: 16 },
   footerNote: { marginTop: 25, color: theme.colors.muted, fontSize: 11, textAlign: 'center' },
 });

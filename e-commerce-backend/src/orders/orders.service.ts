@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { OrderStatus as PrismaOrderStatus } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import type { OrderCreateInput } from '../common/zod-validation.pipe.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -22,23 +23,88 @@ export interface Order {
   id: string;
   items: OrderItem[];
   totalCents: number;
+  status: PrismaOrderStatus;
   deliveryAddress: string | null;
+}
+
+export interface StaffOrder extends Order {
+  createdAt: Date;
+  customerEmail: string | null;
 }
 
 interface OrderRecord {
   id: string;
   items: string;
   totalCents: number;
+  status: PrismaOrderStatus;
   deliveryAddress: string | null;
 }
+
+const allowedStatusTransitions: Record<
+  PrismaOrderStatus,
+  readonly PrismaOrderStatus[]
+> = {
+  confirmed: ['processing', 'cancelled'],
+  processing: ['shipped', 'cancelled'],
+  shipped: ['delivered'],
+  delivered: [],
+  cancelled: [],
+};
 
 @Injectable()
 export class OrdersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async findAll(userId: string): Promise<Order[]> {
-    const orders = await this.prisma.order.findMany({ where: { userId } });
+    const orders = await this.prisma.order.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+    });
     return orders.map((order: OrderRecord) => this.deserialize(order));
+  }
+
+  async findAllForStaff(): Promise<StaffOrder[]> {
+    const orders = await this.prisma.order.findMany({
+      include: { user: { select: { email: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    return orders.map((order) => ({
+      ...this.deserialize(order),
+      createdAt: order.createdAt,
+      customerEmail: order.user?.email ?? null,
+    }));
+  }
+
+  async updateStatus(
+    id: string,
+    status: PrismaOrderStatus,
+  ): Promise<Order> {
+    const current = await this.prisma.order.findUnique({ where: { id } });
+    if (!current) {
+      throw new NotFoundException(`Order ${id} not found`);
+    }
+
+    if (!allowedStatusTransitions[current.status].includes(status)) {
+      throw new ConflictException(
+        `Cannot change order status from ${current.status} to ${status}.`,
+      );
+    }
+
+    const update = await this.prisma.order.updateMany({
+      where: { id, status: current.status },
+      data: { status },
+    });
+    if (update.count !== 1) {
+      throw new ConflictException(
+        'The order status changed before this update. Refresh and try again.',
+      );
+    }
+
+    const updated = await this.prisma.order.findUnique({ where: { id } });
+    if (!updated) {
+      throw new NotFoundException(`Order ${id} not found`);
+    }
+    return this.deserialize(updated);
   }
 
   async findOne(id: string, userId: string): Promise<Order> {
@@ -264,6 +330,7 @@ export class OrdersService {
       id: order.id,
       items: JSON.parse(order.items),
       totalCents: order.totalCents,
+      status: order.status,
       deliveryAddress: order.deliveryAddress,
     };
   }

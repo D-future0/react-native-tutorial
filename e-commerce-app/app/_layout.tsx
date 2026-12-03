@@ -136,6 +136,7 @@ export default function RootLayout() {
             <Stack.Screen name="products/[id]" />
             <Stack.Screen name="checkout" />
             <Stack.Screen name="orders/index" />
+            <Stack.Screen name="staff/orders" />
           </Stack>
         )}
       </PersistQueryClientProvider>
