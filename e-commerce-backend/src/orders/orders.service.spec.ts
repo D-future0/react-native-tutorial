@@ -16,11 +16,7 @@ const product = {
 };
 const idempotencyKey = '48d7b05e-9543-4f54-b31f-20be1e842a00';
 type TestOrderStatus =
-  | 'confirmed'
-  | 'processing'
-  | 'shipped'
-  | 'delivered'
-  | 'cancelled';
+  'confirmed' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
 
 function createService(products = [product], stockUpdateCount = 1) {
   const orderFindMany = vi.fn().mockResolvedValue([]);
@@ -62,17 +58,17 @@ function createService(products = [product], stockUpdateCount = 1) {
     );
   const orderFindFirst = vi
     .fn()
-    .mockImplementation(async ({ where }: { where: { id: string; userId: string } }) =>
-      createdOrder?.id === where.id && createdOrder.userId === where.userId
-        ? createdOrder
-        : null,
+    .mockImplementation(
+      async ({ where }: { where: { id: string; userId: string } }) =>
+        createdOrder?.id === where.id && createdOrder.userId === where.userId
+          ? createdOrder
+          : null,
     );
-  const orderFindUnique = vi
-    .fn()
-    .mockImplementation(async () => createdOrder);
+  const orderFindUnique = vi.fn().mockImplementation(async () => createdOrder);
   const idempotencyFindUnique = vi
     .fn()
     .mockImplementation(async () => savedIdempotency);
+  const notificationOutboxCreate = vi.fn().mockResolvedValue({});
   const transaction = {
     product: {
       findMany: vi.fn().mockResolvedValue(products),
@@ -89,7 +85,9 @@ function createService(products = [product], stockUpdateCount = 1) {
         return createdOrder;
       }),
       findUnique: orderFindUnique,
+      updateMany: orderUpdateMany,
     },
+    notificationOutbox: { create: notificationOutboxCreate },
     orderIdempotency: {
       findUnique: idempotencyFindUnique,
       create: vi.fn().mockImplementation(async ({ data }) => {
@@ -105,7 +103,7 @@ function createService(products = [product], stockUpdateCount = 1) {
     },
   };
   const transactionMock = vi.fn(
-    (callback: (transaction: typeof transaction) => Promise<unknown>) =>
+    (callback: (tx: typeof transaction) => Promise<unknown>) =>
       callback(transaction),
   );
   const prisma = {
@@ -129,12 +127,13 @@ function createService(products = [product], stockUpdateCount = 1) {
     transaction,
     transactionMock,
     idempotencyFindUnique,
+    notificationOutboxCreate,
   };
 }
 
 describe('OrdersService', () => {
   it('creates a user-owned order using integer prices and atomic stock updates', async () => {
-    const { service, transaction } = createService();
+    const { service, transaction, notificationOutboxCreate } = createService();
     const input: OrderCreateInput = {
       items: [{ productId: product.id, quantity: 2 }],
       expectedTotalCents: 2468,
@@ -166,6 +165,17 @@ describe('OrdersService', () => {
         deliveryAddress: '1 Market Street, San Francisco',
         userId: 'user-1',
       },
+    });
+    expect(notificationOutboxCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        eventKey: 'order:order-1:confirmed',
+        userId: 'user-1',
+        payload: expect.objectContaining({
+          version: 1,
+          type: 'ORDER_CONFIRMED',
+          data: { orderId: 'order-1', orderReference: 'order-1' },
+        }),
+      }),
     });
     expect(order.totalCents).toBe(2468);
   });
@@ -298,8 +308,12 @@ describe('OrdersService', () => {
   });
 
   it('updates order status through an allowed sequential transition', async () => {
-    const { service, orderUpdateMany, orderFindUnique } =
-      createService();
+    const {
+      service,
+      orderUpdateMany,
+      orderFindUnique,
+      notificationOutboxCreate,
+    } = createService();
     const order = await service.create(
       {
         items: [{ productId: product.id, quantity: 1 }],
@@ -318,6 +332,13 @@ describe('OrdersService', () => {
     });
     expect(orderFindUnique).toHaveBeenLastCalledWith({
       where: { id: order.id },
+    });
+    expect(notificationOutboxCreate).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        eventKey: 'order:order-1:processing',
+        userId: 'user-1',
+        payload: expect.objectContaining({ type: 'ORDER_PROCESSING' }),
+      }),
     });
   });
 

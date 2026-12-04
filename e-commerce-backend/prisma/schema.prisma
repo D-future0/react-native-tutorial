@@ -21,6 +21,20 @@ enum OrderStatus {
   cancelled
 }
 
+enum NotificationOutboxStatus {
+  pending
+  processed
+  failed
+}
+
+enum NotificationDeliveryStatus {
+  pending
+  ticketed
+  delivered
+  failed
+  skipped
+}
+
 model Product {
   id            String   @id @default(cuid())
   name          String
@@ -58,21 +72,22 @@ model OrderIdempotency {
 }
 
 model User {
-  id                         String             @id @default(cuid())
-  email                      String             @unique
+  id                         String               @id @default(cuid())
+  email                      String               @unique
   passwordHash               String
   avatarUrl                  String?
   avatarPublicId             String?
   avatarOperationId          String?
   avatarOperationHeartbeatAt DateTime?
-  role                       UserRole           @default(customer)
-  createdAt                  DateTime           @default(now())
-  updatedAt                  DateTime           @updatedAt
+  role                       UserRole             @default(customer)
+  createdAt                  DateTime             @default(now())
+  updatedAt                  DateTime             @updatedAt
   orders                     Order[]
   orderIdempotencies         OrderIdempotency[]
   refreshTokens              RefreshToken[]
   sessions                   Session[]
   devicePushTokens           DevicePushToken[]
+  notificationOutbox         NotificationOutbox[]
 
   @@index([avatarPublicId])
 }
@@ -89,7 +104,51 @@ model DevicePushToken {
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
+  deliveries NotificationDelivery[]
+
   @@index([userId, isActive])
+}
+
+model NotificationOutbox {
+  id            String                   @id @default(cuid())
+  eventKey      String                   @unique
+  userId        String
+  user          User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payload       Json
+  status        NotificationOutboxStatus @default(pending)
+  attempts      Int                      @default(0)
+  nextAttemptAt DateTime                 @default(now())
+  lockedUntil   DateTime?
+  processedAt   DateTime?
+  lastError     String?
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  deliveries    NotificationDelivery[]
+
+  @@index([status, nextAttemptAt, lockedUntil])
+  @@index([userId, createdAt])
+}
+
+model NotificationDelivery {
+  id                   String                     @id @default(cuid())
+  notificationOutboxId String
+  notificationOutbox   NotificationOutbox         @relation(fields: [notificationOutboxId], references: [id], onDelete: Cascade)
+  devicePushTokenId    String?
+  devicePushToken      DevicePushToken?           @relation(fields: [devicePushTokenId], references: [id], onDelete: SetNull)
+  expoPushToken        String
+  ticketId             String?                    @unique
+  status               NotificationDeliveryStatus @default(pending)
+  sendAttempts         Int                        @default(0)
+  receiptAttempts      Int                        @default(0)
+  nextAttemptAt        DateTime                   @default(now())
+  lockedUntil          DateTime?
+  lastError            String?
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+
+  @@unique([notificationOutboxId, devicePushTokenId])
+  @@index([status, nextAttemptAt, lockedUntil])
+  @@index([notificationOutboxId])
 }
 
 model Session {

@@ -1,28 +1,15 @@
-import {
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import type {
   DevicePushDeactivationInput,
   DevicePushLogoutInput,
   DevicePushRegistrationInput,
 } from '../common/zod-validation.pipe.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-function hashSecret(secret: string): string {
-  return createHash('sha256').update(secret).digest('hex');
-}
-
-function newSecret(): string {
-  return randomBytes(32).toString('base64url');
-}
-
-function secretMatches(secret: string, storedHash: string): boolean {
-  const supplied = Buffer.from(hashSecret(secret), 'hex');
-  const stored = Buffer.from(storedHash, 'hex');
-  return supplied.length === stored.length && timingSafeEqual(supplied, stored);
-}
+import {
+  createDevicePushSecret,
+  hashDevicePushSecret,
+  matchesDevicePushSecret,
+} from './device-push-token-secret.js';
 
 @Injectable()
 export class NotificationsService {
@@ -32,7 +19,7 @@ export class NotificationsService {
     userId: string,
     input: DevicePushRegistrationInput,
   ): Promise<{ registrationId: string; revocationSecret: string }> {
-    const revocationSecret = newSecret();
+    const revocationSecret = createDevicePushSecret();
     const registration = await this.prisma.devicePushToken.upsert({
       where: { expoPushToken: input.expoPushToken },
       create: {
@@ -40,14 +27,14 @@ export class NotificationsService {
         expoPushToken: input.expoPushToken,
         platform: input.platform,
         isActive: true,
-        revocationSecretHash: hashSecret(revocationSecret),
+        revocationSecretHash: hashDevicePushSecret(revocationSecret),
         lastSeenAt: new Date(),
       },
       update: {
         userId,
         platform: input.platform,
         isActive: true,
-        revocationSecretHash: hashSecret(revocationSecret),
+        revocationSecretHash: hashDevicePushSecret(revocationSecret),
         lastSeenAt: new Date(),
       },
       select: { id: true },
@@ -72,7 +59,7 @@ export class NotificationsService {
       data: {
         userId: null,
         isActive: false,
-        revocationSecretHash: hashSecret(newSecret()),
+        revocationSecretHash: hashDevicePushSecret(createDevicePushSecret()),
       },
     });
     return { deactivated: result.count > 0 };
@@ -92,7 +79,10 @@ export class NotificationsService {
     });
     if (
       !registration ||
-      !secretMatches(input.revocationSecret, registration.revocationSecretHash)
+      !matchesDevicePushSecret(
+        input.revocationSecret,
+        registration.revocationSecretHash,
+      )
     ) {
       throw new NotFoundException('Device registration not found');
     }
@@ -111,7 +101,7 @@ export class NotificationsService {
       data: {
         userId: null,
         isActive: false,
-        revocationSecretHash: hashSecret(newSecret()),
+        revocationSecretHash: hashDevicePushSecret(createDevicePushSecret()),
       },
     });
     return { deactivated: result.count > 0 };

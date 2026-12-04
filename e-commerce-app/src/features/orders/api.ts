@@ -13,6 +13,17 @@ export function fetchOrders(
   return apiRequest<Order[]>('/orders', { token, signal });
 }
 
+export function fetchOrder(
+  token: string,
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<Order> {
+  return apiRequest<Order>(`/orders/${encodeURIComponent(orderId)}`, {
+    token,
+    signal,
+  });
+}
+
 export function fetchStaffOrders(token: string): Promise<StaffOrder[]> {
   return apiRequest<StaffOrder[]>('/orders/manage', { token });
 }

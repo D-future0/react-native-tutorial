@@ -4,7 +4,7 @@ import { AndroidImportance } from 'expo-notifications';
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { onlineManager } from '@tanstack/react-query';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { useAuthStore } from '../auth/store';
 import { fetchCurrentUser } from '../auth/api';
 import { ApiError } from '../lib/api-client';
@@ -22,22 +22,20 @@ import {
   removePendingTokenDeactivation,
   saveDeviceRegistration,
 } from './device-registration-storage';
-import { resolveNotificationDestination } from './notification-contract';
+import {
+  parseNotificationPayload,
+  resolveNotificationRoute,
+} from './notification-router';
+import { createNotificationResponseProcessor } from './notification-response-processor';
 import { retryWithBackoff } from './retry-with-backoff';
 
 let deactivationFlushInFlight: Promise<void> | null = null;
 let rotatedTokenSyncInFlight: Promise<void> | null = null;
 let hasPendingRotatedTokenSync = false;
+let rotatedTokenSyncGeneration = 0;
 const startupSyncs = new Map<string, Promise<void>>();
 const tokenRegistrations = new Map<string, Promise<void>>();
 let lastHandledNotificationId: string | null = null;
-let pendingNotificationResponses: {
-  identifier: string;
-  destination: NonNullable<
-    ReturnType<typeof resolveNotificationDestination>
-  >;
-}[] = [];
-let processingNotificationResponses = false;
 
 function getProjectId(): string {
   const projectId =
@@ -62,6 +60,7 @@ async function configureAndroidChannel(): Promise<void> {
     await Notifications.setNotificationChannelAsync('default', {
       name: 'General',
       importance: AndroidImportance.DEFAULT,
+      sound: 'default',
     });
   }
 }
@@ -144,6 +143,7 @@ async function registerCurrentUser(
   mayRequestPermission: boolean,
 ): Promise<boolean> {
   if (!(await isNotificationPermissionGranted(mayRequestPermission))) {
+    await prepareDeviceDeactivationForLogout(accessToken);
     return false;
   }
   if (useAuthStore.getState().accessToken !== accessToken) return false;
@@ -166,6 +166,8 @@ export function requestNotificationPermissionAfterLogin(
 export function registerDeviceOnAuthenticatedStartup(
   accessToken: string,
 ): Promise<void> {
+  if (!Device.isDevice) return Promise.resolve();
+
   const existing = startupSyncs.get(accessToken);
   if (existing) return existing;
 
@@ -199,6 +201,7 @@ function flushPendingRotatedTokenSync(): Promise<void> {
   }
 
   const startingAccessToken = useAuthStore.getState().accessToken;
+  const startingGeneration = rotatedTokenSyncGeneration;
   let retryAfterSessionChange = false;
   const operation = retryWithBackoff(
     syncRotatedNativeToken,
@@ -208,7 +211,9 @@ function flushPendingRotatedTokenSync(): Promise<void> {
       Boolean(useAuthStore.getState().accessToken),
   )
     .then((synced) => {
-      if (synced) hasPendingRotatedTokenSync = false;
+      if (synced && startingGeneration === rotatedTokenSyncGeneration) {
+        hasPendingRotatedTokenSync = false;
+      }
       else {
         const currentAccessToken = useAuthStore.getState().accessToken;
         retryAfterSessionChange = Boolean(
@@ -225,7 +230,11 @@ function flushPendingRotatedTokenSync(): Promise<void> {
     })
     .finally(() => {
       rotatedTokenSyncInFlight = null;
-      if (retryAfterSessionChange) {
+      if (
+        retryAfterSessionChange ||
+        (hasPendingRotatedTokenSync &&
+          startingGeneration !== rotatedTokenSyncGeneration)
+      ) {
         void flushPendingRotatedTokenSync();
       }
     });
@@ -322,92 +331,48 @@ function clearHandledNotificationResponse(): void {
 }
 
 async function processPendingNotificationResponses(): Promise<void> {
-  const { accessToken, isHydrated } = useAuthStore.getState();
-  if (
-    processingNotificationResponses ||
-    !isHydrated ||
-    !accessToken ||
-    pendingNotificationResponses.length === 0
-  ) {
-    return;
-  }
-
-  processingNotificationResponses = true;
-  try {
-    await fetchCurrentUser(accessToken);
-    if (useAuthStore.getState().accessToken !== accessToken) return;
-
-    while (pendingNotificationResponses.length > 0) {
-      const pending = pendingNotificationResponses.shift();
-      if (!pending) break;
-
-      if (pending.destination.kind === 'order') {
-        router.push({
-          pathname: '/orders',
-          params: { focusOrderId: pending.destination.orderId },
-        });
-      } else {
-        router.push({
-          pathname: '/products/[id]',
-          params: { id: pending.destination.productId },
-        });
-      }
-
-      lastHandledNotificationId = pending.identifier;
-    }
-
-    if (pendingNotificationResponses.length === 0) {
-      clearHandledNotificationResponse();
-    }
-  } catch (error) {
-    console.error(
-      'Could not validate the signed-in user before opening a notification.',
-      error,
-    );
-  } finally {
-    processingNotificationResponses = false;
-    const currentToken = useAuthStore.getState().accessToken;
-    if (
-      pendingNotificationResponses.length > 0 &&
-      currentToken &&
-      currentToken !== accessToken
-    ) {
-      void processPendingNotificationResponses();
-    }
-  }
+  await notificationResponseProcessor.process();
 }
+
+const notificationResponseProcessor = createNotificationResponseProcessor({
+  getAuthState: () => {
+    const { accessToken, isHydrated } = useAuthStore.getState();
+    return { accessToken, isHydrated };
+  },
+  validateSession: fetchCurrentUser,
+  navigate: (payload) => router.push(resolveNotificationRoute(payload)),
+  clearResponse: clearHandledNotificationResponse,
+  onValidationError: (error) =>
+    console.error(
+      'Could not validate the session or open the notification destination.',
+      error,
+    ),
+});
 
 function handleNotificationResponse(
   response: Notifications.NotificationResponse | null,
 ): void {
   if (!response) return;
   const identifier = response.notification.request.identifier;
-  if (
-    identifier === lastHandledNotificationId ||
-    pendingNotificationResponses.some((item) => item.identifier === identifier)
-  ) {
-    return;
-  }
+  if (identifier === lastHandledNotificationId) return;
 
-  const destination = resolveNotificationDestination(
+  const payload = parseNotificationPayload(
     response.notification.request.content.data,
   );
-  if (!destination) {
+  if (!payload) {
     lastHandledNotificationId = identifier;
-    if (pendingNotificationResponses.length === 0) {
-      clearHandledNotificationResponse();
-    }
+    notificationResponseProcessor.discard(identifier);
     return;
   }
 
-  pendingNotificationResponses.push({ identifier, destination });
-  void processPendingNotificationResponses();
+  notificationResponseProcessor.enqueue(identifier, payload);
+  lastHandledNotificationId = identifier;
 }
 
 export function installPushNotificationLifecycle(): () => void {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
-      shouldPlaySound: false,
+      shouldPlaySound: true,
       shouldSetBadge: false,
       shouldShowBanner: true,
       shouldShowList: true,
@@ -416,6 +381,7 @@ export function installPushNotificationLifecycle(): () => void {
 
   const pushTokenSubscription = Notifications.addPushTokenListener(() => {
     hasPendingRotatedTokenSync = true;
+    rotatedTokenSyncGeneration += 1;
     void flushPendingRotatedTokenSync();
   });
   const responseSubscription =
@@ -436,6 +402,12 @@ export function installPushNotificationLifecycle(): () => void {
           console.error('Could not verify push registration after reconnect.', error);
         },
       );
+    }
+  });
+  const appStateSubscription = AppState.addEventListener('change', (state) => {
+    if (state === 'active') {
+      void flushPendingRotatedTokenSync();
+      void processPendingNotificationResponses();
     }
   });
   const unsubscribeAuth = useAuthStore.subscribe((state, previousState) => {
@@ -462,6 +434,7 @@ export function installPushNotificationLifecycle(): () => void {
     pushTokenSubscription.remove();
     responseSubscription.remove();
     unsubscribeOnline();
+    appStateSubscription.remove();
     unsubscribeAuth();
   };
 }

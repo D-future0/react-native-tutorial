@@ -141,8 +141,17 @@ export default function OrdersScreen() {
           )
         ) : (
           orders.map((order, index) => (
-              <View
+              <Pressable
                 key={order.id}
+                accessibilityRole="button"
+                accessibilityLabel={`View order ${order.id.slice(0, 12)} details`}
+                accessibilityHint="Opens the order items and delivery details."
+                onPress={() =>
+                  router.push({
+                    pathname: '/orders/[id]',
+                    params: { id: order.id },
+                  })
+                }
                 onLayout={(event) => {
                   if (
                     order.id === focusOrderId &&
@@ -238,7 +247,11 @@ export default function OrdersScreen() {
                     Deliver to: {order.deliveryAddress}
                   </Text>
                 ) : null}
-              </View>
+                <View style={styles.detailsLink}>
+                  <Text style={styles.detailsLinkText}>View details</Text>
+                  <Text style={styles.detailsLinkArrow}>›</Text>
+                </View>
+              </Pressable>
           ))
         )}
       </ScrollView>
@@ -337,6 +350,23 @@ const styles = StyleSheet.create({
     marginTop: 11,
     color: theme.colors.muted,
     fontSize: 12,
+    lineHeight: 18,
+  },
+  detailsLink: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 5,
+  },
+  detailsLinkText: {
+    color: theme.colors.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  detailsLinkArrow: {
+    color: theme.colors.primary,
+    fontSize: 18,
     lineHeight: 18,
   },
 });

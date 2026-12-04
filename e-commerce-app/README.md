@@ -94,31 +94,65 @@ without waiting for server requests. Native registration details and pending
 revocation secrets use SecureStore. On web, AsyncStorage is used and does not
 provide equivalent security guarantees.
 
-The versioned notification data contract routes supported events to
-allowlisted in-app destinations; it does not accept arbitrary URLs:
+### Device registration lifecycle
+
+On each authenticated startup, the app requests an idempotent upsert with
+`POST /api/notifications/devices` and `{ "expoPushToken": "...", "platform":
+"ios" }` (or `android`). The backend keys the registration by Expo push token,
+binds it to the current user, reactivates it, and returns a registration ID and
+device revocation secret. One account may have multiple devices; a token can
+belong to only one account at a time. Reassignment rotates the secret so an
+offline logout from the previous account cannot deactivate the new account's
+registration.
+
+Authenticated logout sends `DELETE /api/notifications/devices` before local
+registration data is cleared. If that request cannot be made, the app queues
+the registration ID and secret for
+`POST /api/notifications/devices/deactivate`; local logout does not wait for
+network access. The backend stores only a hash of the revocation secret.
+
+The versioned notification data contract is strict and routes supported events
+to allowlisted in-app destinations; it does not accept arbitrary URLs. The
+backend's Expo message should use `title` and `message` as the visible
+notification title and body, and put the complete object in Expo's custom
+`data` field (which is what the app validates):
 
 ```json
 {
   "version": 1,
-  "type": "order.status_changed",
-  "orderId": "order-id",
-  "status": "shipped"
+  "type": "ORDER_SHIPPED",
+  "title": "Your order is on its way",
+  "message": "Order order-id is on its way.",
+  "timestamp": "2026-12-03T11:00:00.000Z",
+  "data": {
+    "orderId": "order-id",
+    "orderReference": "order-id"
+  }
 }
 ```
 
-Order updates require an allowed status (`confirmed`, `processing`, `shipped`,
-`delivered`, or `cancelled`) and open order history with the order ID as
-`focusOrderId`. A tapped destination is retained until session restoration and
-authenticated-user validation complete. Order history fetches fresh
-authenticated data before highlighting the requested order; if the order is
-missing or belongs to another account, the app shows a generic unavailable
-message instead of presenting it.
-Back-in-stock events use `{ "version": 1, "type": "product.back_in_stock",
-"productId": "product-id" }` and open that product's detail screen. Payloads
-with missing, invalid, or unexpected fields, and unknown versions or event
-types, are ignored. The app-side contract and registration lifecycle are
-implemented; a backend notification sender and delivery schedule are not part
-of this stage.
+Order status transitions map to `ORDER_CONFIRMED`, `ORDER_PROCESSING`,
+`ORDER_SHIPPED`, `ORDER_DELIVERED`, or `ORDER_CANCELLED`. Each requires
+`data.orderId` and `data.orderReference`; the event type itself expresses the
+status. Events should be created only after the corresponding order change is
+committed and addressed to the order owner's active device registrations.
+`orderId` is the server lookup ID. The current backend has no separate
+display-reference field, so until one is added, `orderReference` must use the
+existing order ID. All order events open `/orders/[id]`. The detail request is
+authenticated and user-scoped, so a missing order or one belonging to another
+account displays a generic unavailable state. A tapped destination is retained
+until session restoration and authenticated-user validation complete; it is
+retried when authentication changes, connectivity returns, or the app is
+foregrounded.
+
+`PROMOTION_AVAILABLE` requires `data.promotionId` and optionally accepts
+`data.promoCode`; it opens `/promotions/[id]`. This screen displays only
+notification-provided details and does not verify promotion availability or
+redeem codes. Payloads with missing, invalid, unexpected fields, unsafe IDs,
+invalid timestamps, or unknown versions and event types are ignored. The
+app-side contract and registration lifecycle are implemented. The backend
+outbox and Expo delivery worker are implemented; deploy the notification
+migration and configure Expo push credentials before production use.
 
 ## Staff order management
 

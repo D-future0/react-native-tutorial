@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/client';
 import type { OrderStatus as PrismaOrderStatus } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import type { OrderCreateInput } from '../common/zod-validation.pipe.js';
+import { createOrderNotificationOutboxInput } from '../notifications/notification-payload.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export interface OrderItem {
@@ -38,6 +39,7 @@ interface OrderRecord {
   totalCents: number;
   status: PrismaOrderStatus;
   deliveryAddress: string | null;
+  userId?: string | null;
 }
 
 const allowedStatusTransitions: Record<
@@ -75,36 +77,44 @@ export class OrdersService {
     }));
   }
 
-  async updateStatus(
-    id: string,
-    status: PrismaOrderStatus,
-  ): Promise<Order> {
-    const current = await this.prisma.order.findUnique({ where: { id } });
-    if (!current) {
-      throw new NotFoundException(`Order ${id} not found`);
-    }
+  async updateStatus(id: string, status: PrismaOrderStatus): Promise<Order> {
+    return this.prisma.$transaction(async (transaction) => {
+      const current = await transaction.order.findUnique({ where: { id } });
+      if (!current) {
+        throw new NotFoundException(`Order ${id} not found`);
+      }
 
-    if (!allowedStatusTransitions[current.status].includes(status)) {
-      throw new ConflictException(
-        `Cannot change order status from ${current.status} to ${status}.`,
-      );
-    }
+      if (!allowedStatusTransitions[current.status].includes(status)) {
+        throw new ConflictException(
+          `Cannot change order status from ${current.status} to ${status}.`,
+        );
+      }
 
-    const update = await this.prisma.order.updateMany({
-      where: { id, status: current.status },
-      data: { status },
+      const update = await transaction.order.updateMany({
+        where: { id, status: current.status },
+        data: { status },
+      });
+      if (update.count !== 1) {
+        throw new ConflictException(
+          'The order status changed before this update. Refresh and try again.',
+        );
+      }
+
+      const updated = await transaction.order.findUnique({ where: { id } });
+      if (!updated) {
+        throw new NotFoundException(`Order ${id} not found`);
+      }
+      if (updated.userId) {
+        await transaction.notificationOutbox.create({
+          data: createOrderNotificationOutboxInput(
+            updated.id,
+            updated.userId,
+            updated.status,
+          ),
+        });
+      }
+      return this.deserialize(updated);
     });
-    if (update.count !== 1) {
-      throw new ConflictException(
-        'The order status changed before this update. Refresh and try again.',
-      );
-    }
-
-    const updated = await this.prisma.order.findUnique({ where: { id } });
-    if (!updated) {
-      throw new NotFoundException(`Order ${id} not found`);
-    }
-    return this.deserialize(updated);
   }
 
   async findOne(id: string, userId: string): Promise<Order> {
@@ -117,10 +127,7 @@ export class OrdersService {
     return this.deserialize(order);
   }
 
-  async findByIdempotencyKey(
-    key: string,
-    userId: string,
-  ): Promise<Order> {
+  async findByIdempotencyKey(key: string, userId: string): Promise<Order> {
     const request = await this.prisma.orderIdempotency.findUnique({
       where: { userId_key: { userId, key } },
     });
@@ -272,6 +279,13 @@ export class OrdersService {
             deliveryAddress: body.deliveryAddress,
             userId,
           },
+        });
+        await transaction.notificationOutbox.create({
+          data: createOrderNotificationOutboxInput(
+            createdOrder.id,
+            userId,
+            createdOrder.status,
+          ),
         });
         await transaction.orderIdempotency.update({
           where: idempotencyWhere,

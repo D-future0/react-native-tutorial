@@ -1,17 +1,44 @@
 import {
   onlineManager,
   useMutation,
+  queryOptions,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import { useAuthStore } from '../auth/store';
 import {
   createOrder,
+  fetchOrder,
   fetchOrders,
   fetchStaffOrders,
   updateOrderStatus,
 } from './api';
 import type { CreateOrderInput, OrderStatus } from '../types';
+
+export function orderQueryOptions(
+  accessToken: string | null,
+  userId: string | null,
+  orderId?: string,
+) {
+  return queryOptions({
+    queryKey: ['orders', userId ?? 'signed-out', 'detail', orderId ?? 'invalid'],
+    queryFn: ({ signal }) => {
+      if (!accessToken || !orderId) {
+        throw new Error('Sign in to view this order.');
+      }
+      return fetchOrder(accessToken, orderId, signal);
+    },
+    enabled: Boolean(accessToken && userId && orderId),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+}
+
+export function useOrder(orderId?: string) {
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const userId = useAuthStore((state) => state.userId);
+  return useQuery(orderQueryOptions(accessToken, userId, orderId));
+}
 
 export function useOrders(focusOrderId?: string) {
   const accessToken = useAuthStore((state) => state.accessToken);
