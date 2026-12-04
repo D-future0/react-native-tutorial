@@ -63,7 +63,7 @@ export default function OrderDetailScreen() {
           title="Order unavailable"
           description="This order could not be found in your account."
           action={
-            <Button title="View your orders" onPress={() => router.replace('/orders')} />
+            <Button title="View your orders" onPress={() => router.dismissTo('/orders')} />
           }
         />
       </SafeAreaView>
@@ -92,7 +92,7 @@ export default function OrderDetailScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.replace('/orders')} accessibilityRole="button">
+        <Pressable onPress={() => router.dismissTo('/orders')} accessibilityRole="button">
           <Text style={styles.back}>‹  Your orders</Text>
         </Pressable>
       </View>
