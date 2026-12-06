@@ -336,11 +336,12 @@ async function processPendingNotificationResponses(): Promise<void> {
 
 const notificationResponseProcessor = createNotificationResponseProcessor({
   getAuthState: () => {
-    const { accessToken, isHydrated } = useAuthStore.getState();
-    return { accessToken, isHydrated };
+    const { accessToken, isHydrated, userId } = useAuthStore.getState();
+    return { accessToken, isHydrated, userId };
   },
   validateSession: fetchCurrentUser,
   navigate: (payload) => router.push(resolveNotificationRoute(payload)),
+  navigateToAuthentication: () => router.navigate('/(tabs)/profile'),
   clearResponse: clearHandledNotificationResponse,
   onValidationError: (error) =>
     console.error(
@@ -411,10 +412,13 @@ export function installPushNotificationLifecycle(): () => void {
     }
   });
   const unsubscribeAuth = useAuthStore.subscribe((state, previousState) => {
+    if (previousState.userId && previousState.userId !== state.userId) {
+      notificationResponseProcessor.clearAccount(previousState.userId);
+    }
     if (
       state.isHydrated &&
-      state.accessToken &&
-      state.accessToken !== previousState.accessToken
+      (state.accessToken !== previousState.accessToken ||
+        state.userId !== previousState.userId)
     ) {
       void flushPendingRotatedTokenSync();
       void processPendingNotificationResponses();

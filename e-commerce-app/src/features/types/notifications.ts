@@ -3,27 +3,21 @@ export type NotificationPayloadVersion = 1;
 export interface NotificationEventDataMap {
   ORDER_CONFIRMED: {
     orderId: string;
-    orderReference: string;
   };
   ORDER_PROCESSING: {
     orderId: string;
-    orderReference: string;
   };
   ORDER_SHIPPED: {
     orderId: string;
-    orderReference: string;
   };
   ORDER_DELIVERED: {
     orderId: string;
-    orderReference: string;
   };
   ORDER_CANCELLED: {
     orderId: string;
-    orderReference: string;
   };
   PROMOTION_AVAILABLE: {
     promotionId: string;
-    promoCode?: string;
   };
 }
 
@@ -36,6 +30,12 @@ export type ShoppiNotificationPayload = {
     title: string;
     message: string;
     timestamp: string;
+    recipientUserId: string;
     data: NotificationEventDataMap[K];
   };
 }[NotificationEventType];
+
+export type RoutableNotificationPayload = Exclude<
+  ShoppiNotificationPayload,
+  { type: 'PROMOTION_AVAILABLE' }
+>;

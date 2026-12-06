@@ -54,7 +54,7 @@ export interface ExpoPushMessage {
   body: string;
   sound: 'default';
   channelId: 'default';
-  data: NotificationPayload;
+  data: NotificationPayload & { recipientUserId: string };
 }
 
 export class ExpoPushHttpError extends Error {

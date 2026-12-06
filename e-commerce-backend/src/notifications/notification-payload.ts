@@ -7,22 +7,7 @@ const identifierSchema = z
   .max(128)
   .regex(/^[a-zA-Z0-9_-]+$/);
 const orderDataSchema = z
-  .object({
-    orderId: identifierSchema,
-    orderReference: z.string().trim().min(1).max(64),
-  })
-  .strict();
-const promotionDataSchema = z
-  .object({
-    promotionId: identifierSchema,
-    promoCode: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .regex(/^[a-zA-Z0-9_-]+$/)
-      .optional(),
-  })
+  .object({ orderId: identifierSchema })
   .strict();
 const baseFields = {
   version: z.literal(1),
@@ -67,13 +52,6 @@ export const notificationPayloadSchema = z.discriminatedUnion('type', [
       data: orderDataSchema,
     })
     .strict(),
-  z
-    .object({
-      ...baseFields,
-      type: z.literal('PROMOTION_AVAILABLE'),
-      data: promotionDataSchema,
-    })
-    .strict(),
 ]);
 
 export type NotificationPayload = z.infer<typeof notificationPayloadSchema>;
@@ -86,6 +64,14 @@ export interface OrderNotificationOutboxInput {
   eventKey: string;
   userId: string;
   payload: OrderNotificationPayload;
+  notification: {
+    eventKey: string;
+    userId: string;
+    type: OrderNotificationPayload['type'];
+    title: string;
+    message: string;
+    data: { orderId: string };
+  };
 }
 
 export function createOrderNotificationOutboxInput(
@@ -94,12 +80,10 @@ export function createOrderNotificationOutboxInput(
   status: OrderStatus,
   timestamp = new Date(),
 ): OrderNotificationOutboxInput {
-  const orderReference = orderId;
-  const messageReference = orderReference;
   const common = {
     version: 1 as const,
     timestamp: timestamp.toISOString(),
-    data: { orderId, orderReference },
+    data: { orderId },
   };
   let payload: OrderNotificationPayload;
 
@@ -109,7 +93,7 @@ export function createOrderNotificationOutboxInput(
         ...common,
         type: 'ORDER_CONFIRMED',
         title: 'Order confirmed',
-        message: `Order ${messageReference} has been confirmed.`,
+        message: 'Your order has been confirmed.',
       };
       break;
     case 'processing':
@@ -117,7 +101,7 @@ export function createOrderNotificationOutboxInput(
         ...common,
         type: 'ORDER_PROCESSING',
         title: 'Order processing',
-        message: `Order ${messageReference} is being prepared.`,
+        message: 'Your order is being prepared.',
       };
       break;
     case 'shipped':
@@ -125,7 +109,7 @@ export function createOrderNotificationOutboxInput(
         ...common,
         type: 'ORDER_SHIPPED',
         title: 'Order shipped',
-        message: `Order ${messageReference} is on its way.`,
+        message: 'Your order is on its way.',
       };
       break;
     case 'delivered':
@@ -133,7 +117,7 @@ export function createOrderNotificationOutboxInput(
         ...common,
         type: 'ORDER_DELIVERED',
         title: 'Order delivered',
-        message: `Order ${messageReference} has been delivered.`,
+        message: 'Your order has been delivered.',
       };
       break;
     case 'cancelled':
@@ -141,14 +125,23 @@ export function createOrderNotificationOutboxInput(
         ...common,
         type: 'ORDER_CANCELLED',
         title: 'Order cancelled',
-        message: `Order ${messageReference} was cancelled.`,
+        message: 'Your order has been cancelled.',
       };
       break;
   }
 
+  const eventKey = `order:${orderId}:${status}`;
   return {
-    eventKey: `order:${orderId}:${status}`,
+    eventKey,
     userId,
     payload,
+    notification: {
+      eventKey,
+      userId,
+      type: payload.type,
+      title: payload.title,
+      message: payload.message,
+      data: payload.data,
+    },
   };
 }

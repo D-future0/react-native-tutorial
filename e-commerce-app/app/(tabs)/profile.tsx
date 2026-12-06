@@ -367,6 +367,15 @@ export default function ProfileScreen() {
           >
             <Text style={styles.ordersLinkText}>View your orders  ↗</Text>
           </Pressable>
+          {accessToken ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/notifications')}
+              style={styles.ordersLink}
+            >
+              <Text style={styles.ordersLinkText}>View notifications  ↗</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         {accessToken ? (

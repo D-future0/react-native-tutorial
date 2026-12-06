@@ -30,9 +30,17 @@ enum NotificationOutboxStatus {
 enum NotificationDeliveryStatus {
   pending
   ticketed
-  delivered
+  receipt_confirmed
   failed
   skipped
+}
+
+enum NotificationType {
+  ORDER_CONFIRMED
+  ORDER_PROCESSING
+  ORDER_SHIPPED
+  ORDER_DELIVERED
+  ORDER_CANCELLED
 }
 
 model Product {
@@ -88,6 +96,7 @@ model User {
   sessions                   Session[]
   devicePushTokens           DevicePushToken[]
   notificationOutbox         NotificationOutbox[]
+  notifications              Notification[]
 
   @@index([avatarPublicId])
 }
@@ -127,6 +136,22 @@ model NotificationOutbox {
 
   @@index([status, nextAttemptAt, lockedUntil])
   @@index([userId, createdAt])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  eventKey  String           @unique
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  message   String
+  data      Json
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt, createdAt])
 }
 
 model NotificationDelivery {

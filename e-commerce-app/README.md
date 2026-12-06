@@ -111,48 +111,50 @@ the registration ID and secret for
 `POST /api/notifications/devices/deactivate`; local logout does not wait for
 network access. The backend stores only a hash of the revocation secret.
 
-The versioned notification data contract is strict and routes supported events
-to allowlisted in-app destinations; it does not accept arbitrary URLs. The
-backend's Expo message should use `title` and `message` as the visible
-notification title and body, and put the complete object in Expo's custom
-`data` field (which is what the app validates):
+The versioned notification contract is strict and routes supported events to
+allowlisted in-app destinations; it does not accept arbitrary URLs. The
+backend's Expo message uses `title` and `message` as the visible notification
+title and body, and puts the event payload in Expo's custom `data` field. The
+push envelope also includes `recipientUserId` so a cold-start response is bound
+to its account; this metadata is separate from the event's `data` object:
 
 ```json
 {
   "version": 1,
   "type": "ORDER_SHIPPED",
-  "title": "Your order is on its way",
-  "message": "Order order-id is on its way.",
+  "recipientUserId": "user-id",
+  "title": "Order shipped",
+  "message": "Your order is on its way.",
   "timestamp": "2026-12-03T11:00:00.000Z",
   "data": {
-    "orderId": "order-id",
-    "orderReference": "order-id"
+    "orderId": "order-id"
   }
 }
 ```
 
 Order status transitions map to `ORDER_CONFIRMED`, `ORDER_PROCESSING`,
-`ORDER_SHIPPED`, `ORDER_DELIVERED`, or `ORDER_CANCELLED`. Each requires
-`data.orderId` and `data.orderReference`; the event type itself expresses the
-status. Events should be created only after the corresponding order change is
-committed and addressed to the order owner's active device registrations.
-`orderId` is the server lookup ID. The current backend has no separate
-display-reference field, so until one is added, `orderReference` must use the
-existing order ID. All order events open `/orders/[id]`. The detail request is
-authenticated and user-scoped, so a missing order or one belonging to another
-account displays a generic unavailable state. A tapped destination is retained
-until session restoration and authenticated-user validation complete; it is
-retried when authentication changes, connectivity returns, or the app is
-foregrounded.
+`ORDER_SHIPPED`, `ORDER_DELIVERED`, or `ORDER_CANCELLED`. The exact order
+event data shape is `{ "orderId": "..." }`; the event type itself expresses
+the status, and visible messages never contain the order ID. All order events
+open `/orders/[id]`. The detail request is authenticated and user-scoped, so a
+missing order or one belonging to another account displays a generic
+unavailable state.
 
-`PROMOTION_AVAILABLE` requires `data.promotionId` and optionally accepts
-`data.promoCode`; it opens `/promotions/[id]`. This screen displays only
-notification-provided details and does not verify promotion availability or
-redeem codes. Payloads with missing, invalid, unexpected fields, unsafe IDs,
-invalid timestamps, or unknown versions and event types are ignored. The
-app-side contract and registration lifecycle are implemented. The backend
-outbox and Expo delivery worker are implemented; deploy the notification
-migration and configure Expo push credentials before production use.
+The app's authenticated notification inbox is available from the account
+screen. It reads paginated records from `GET /api/notifications`, and marks
+individual or all notifications read through the corresponding PATCH
+endpoints. Inbox history is server-backed and independent of push delivery
+success.
+
+`PROMOTION_AVAILABLE` is reserved for `{ "promotionId": "..." }`, but is
+currently unsupported: there is no authoritative promotion API yet, so the
+app ignores these pushes and does not display notification-supplied promotion
+details. Pending notification responses retain their recipient account while
+logged out and navigate to authentication; they are discarded on logout or an
+account switch and can only be processed for the matching `userId`. Payloads
+with missing, invalid, unexpected fields, unsafe IDs, invalid timestamps, or
+unknown versions and event types are ignored. Deploy the backend notification
+migrations before using the inbox or delivery worker.
 
 ## Staff order management
 

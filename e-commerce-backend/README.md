@@ -209,6 +209,9 @@ pnpm exec prisma migrate deploy
 | `POST` | `/api/notifications/devices` | Register or reactivate a device (Bearer token required) |
 | `DELETE` | `/api/notifications/devices` | Deactivate the signed-in user's device (Bearer token required) |
 | `POST` | `/api/notifications/devices/deactivate` | Deactivate a queued registration using its device secret |
+| `GET` | `/api/notifications?limit=30&cursor=...` | List the signed-in user's persistent inbox (Bearer token required) |
+| `PATCH` | `/api/notifications/:id/read` | Mark one owned notification as read (Bearer token required) |
+| `PATCH` | `/api/notifications/read-all` | Mark all of the signed-in user's notifications as read (Bearer token required) |
 
 Register with an Expo push token and `ios` or `android` platform:
 
@@ -236,39 +239,53 @@ deactivation. A stale secret cannot deactivate a token after it has been
 reassigned. Both deactivation paths unlink the user and mark the registration
 inactive.
 
-The app's version-1 event payloads are placed in the Expo message's `data`
-field; visible notification `title` and `body` should match the payload's
-`title` and `message`. Order status transitions map to
-`ORDER_CONFIRMED`, `ORDER_PROCESSING`, `ORDER_SHIPPED`,
-`ORDER_DELIVERED`, or `ORDER_CANCELLED`, each carrying `orderId` and
-`orderReference`. The event type expresses the status. `orderId` is the
-existing server lookup ID; because the current order model has no separate
-display reference, `orderReference` uses that same ID.
+The version-1 order event payload is placed in the Expo message's `data`
+field; visible notification `title` and `body` match the payload's `title`
+and `message`. Order status transitions map to `ORDER_CONFIRMED`,
+`ORDER_PROCESSING`, `ORDER_SHIPPED`, `ORDER_DELIVERED`, or
+`ORDER_CANCELLED`. Their `data` object contains only `orderId`; the visible
+message is generic and never includes that ID. A separate top-level
+`recipientUserId` envelope field binds a tapped response to the account that
+owns it; it is routing metadata, not event data.
 
 Order events should be produced only after a committed status transition and
 addressed to active registrations belonging to that order's user. The app
-opens `/orders/[id]`; the detail API enforces ownership. `PROMOTION_AVAILABLE`
-uses `promotionId` and an optional `promoCode`; it opens a client-only
-promotion screen and does not verify availability or redeem codes.
+opens `/orders/[id]`; the detail API enforces ownership. The contract reserves
+`PROMOTION_AVAILABLE` for `{ promotionId }`, but it is unsupported until an
+authoritative promotion model and authenticated `GET /api/promotions/:id`
+resource exist. The app ignores such pushes and does not display
+notification-provided promotion details.
 
 The app validates payloads and resolves only allowlisted destinations as
 defined in the [app notification contract](../e-commerce-app/README.md#push-notification-setup-and-contract).
-Order creation and each valid status transition write a unique notification
-event to a PostgreSQL outbox in the same transaction as the order change. A
-background worker fans events out to all currently active device registrations
-for that order's owner, sends batches of up to 100 through the Expo Push API,
-stores push tickets, and polls receipts after 15 minutes. Expo
+Order creation and each valid status transition write both a unique inbox
+notification and an outbox event in the same transaction as the order change.
+Inbox records are independent of device delivery rows, so failed or unavailable
+push delivery does not remove a user's notification history. The authenticated
+inbox is paginated with a bounded `limit` and an opaque `cursor`; read endpoints
+scope every update to the current user.
+
+A background worker fans events out to all currently active device
+registrations for that order's owner, sends batches of up to 100 through the
+Expo Push API, stores push tickets, and polls receipts after 15 minutes. Expo
 `DeviceNotRegistered` ticket or receipt errors deactivate and unlink the
 matching registration. Transient transport, rate-limit, and server failures
 use bounded retries; permanent errors are recorded on the delivery row.
+
+Registrations not seen for more than 60 days are deleted by a daily cleanup
+process (also run at backend startup). Pending/ticketed deliveries for those
+registrations become skipped. Delivery rows are retained for operational
+history, their stored push tokens are redacted, and their device relation is
+cleared by the database's `SET NULL` relation. Persistent user inbox records
+are not affected.
 
 Run `pnpm exec prisma migrate deploy` before enabling delivery. The worker runs
 inside each backend process and uses database leases to coordinate multiple
 instances. Set `EXPO_ACCESS_TOKEN` on the backend to authenticate Expo API
 requests when using a restricted push security configuration. Never put this
 secret in the app. A successful Expo ticket means Expo accepted the message,
-and an `ok` receipt means downstream push delivery was accepted; neither
-confirms the customer viewed the notification. Unique outbox event keys and
+and a delivery status of `receipt_confirmed` means Expo returned a successful
+receipt; neither confirms the customer viewed the notification. Unique outbox event keys and
 per-device delivery rows suppress normal duplicate processing, but retries
 after an ambiguous network timeout can still cause duplicate pushes because
 the Expo send API does not provide an idempotency key.

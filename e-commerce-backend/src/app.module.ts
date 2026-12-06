@@ -14,7 +14,10 @@ import { PrismaService } from './prisma/prisma.service.js';
 import { ProductsService } from './products/products.service.js';
 import { UsersController } from './users/users.controller.js';
 import { AvatarService } from './users/avatar.service.js';
-import { NotificationsController } from './notifications/notifications.controller.js';
+import {
+  NotificationInboxController,
+  NotificationsController,
+} from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
 import { ExpoPushClient } from './notifications/expo-push-client.js';
 import { NotificationDeliveryService } from './notifications/notification-delivery.service.js';
@@ -49,6 +52,7 @@ import { NotificationDeliveryService } from './notifications/notification-delive
     OrdersController,
     UsersController,
     NotificationsController,
+    NotificationInboxController,
   ],
   providers: [
     AppService,

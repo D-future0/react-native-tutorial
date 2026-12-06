@@ -27,6 +27,10 @@ const MAX_RECEIPT_ATTEMPTS = 10;
 const RECEIPT_INITIAL_DELAY_MS = 15 * 60_000;
 const RETRY_BASE_DELAY_MS = 5_000;
 const RETRY_MAX_DELAY_MS = 30 * 60_000;
+const REGISTRATION_CLEANUP_INTERVAL_MS = 24 * 60 * 60_000;
+const STALE_REGISTRATION_AGE_MS = 60 * 24 * 60 * 60_000;
+const REGISTRATION_CLEANUP_BATCH_SIZE = 500;
+const REDACTED_PUSH_TOKEN = '[redacted]';
 
 type DeliveryWithRelations = Prisma.NotificationDeliveryGetPayload<{
   include: { notificationOutbox: true; devicePushToken: true };
@@ -64,6 +68,7 @@ export class NotificationDeliveryService
 {
   private readonly logger = new Logger(NotificationDeliveryService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
+  private registrationCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private processing = false;
 
   constructor(
@@ -81,9 +86,24 @@ export class NotificationDeliveryService
       });
     }, WORKER_INTERVAL_MS);
     this.timer.unref?.();
+    this.registrationCleanupTimer = setInterval(() => {
+      void this.cleanupStaleDeviceRegistrations().catch((error: unknown) => {
+        this.logger.error(
+          'Could not clean up stale push-device registrations.',
+          error instanceof Error ? error.stack : undefined,
+        );
+      });
+    }, REGISTRATION_CLEANUP_INTERVAL_MS);
+    this.registrationCleanupTimer.unref?.();
     void this.processPendingNotifications().catch((error: unknown) => {
       this.logger.error(
         'Could not process the notification delivery queue.',
+        error instanceof Error ? error.stack : undefined,
+      );
+    });
+    void this.cleanupStaleDeviceRegistrations().catch((error: unknown) => {
+      this.logger.error(
+        'Could not clean up stale push-device registrations.',
         error instanceof Error ? error.stack : undefined,
       );
     });
@@ -94,6 +114,57 @@ export class NotificationDeliveryService
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.registrationCleanupTimer) {
+      clearInterval(this.registrationCleanupTimer);
+      this.registrationCleanupTimer = null;
+    }
+  }
+
+  async cleanupStaleDeviceRegistrations(
+    now = new Date(),
+  ): Promise<number> {
+    const staleBefore = new Date(now.getTime() - STALE_REGISTRATION_AGE_MS);
+    const candidates = await this.prisma.devicePushToken.findMany({
+      where: { lastSeenAt: { lt: staleBefore } },
+      select: { id: true },
+      take: REGISTRATION_CLEANUP_BATCH_SIZE,
+    });
+    if (candidates.length === 0) return 0;
+
+    return this.prisma.$transaction(async (transaction) => {
+      const staleRegistrations = await transaction.devicePushToken.findMany({
+        where: {
+          id: { in: candidates.map((registration) => registration.id) },
+          lastSeenAt: { lt: staleBefore },
+        },
+        select: { id: true },
+      });
+      const ids = staleRegistrations.map((registration) => registration.id);
+      if (ids.length === 0) return 0;
+
+      await transaction.notificationDelivery.updateMany({
+        where: {
+          devicePushTokenId: { in: ids },
+          status: { in: ['pending', 'ticketed'] },
+        },
+        data: {
+          status: 'skipped',
+          lockedUntil: null,
+          lastError: 'stale_device_registration',
+        },
+      });
+      await transaction.notificationDelivery.updateMany({
+        where: { devicePushTokenId: { in: ids } },
+        data: { expoPushToken: REDACTED_PUSH_TOKEN },
+      });
+      const deleted = await transaction.devicePushToken.deleteMany({
+        where: {
+          id: { in: ids },
+          lastSeenAt: { lt: staleBefore },
+        },
+      });
+      return deleted.count;
+    });
   }
 
   async processPendingNotifications(): Promise<void> {
@@ -255,7 +326,10 @@ export class NotificationDeliveryService
       body: payload.message,
       sound: 'default',
       channelId: 'default',
-      data: payload,
+      data: {
+        ...payload,
+        recipientUserId: delivery.notificationOutbox.userId,
+      },
     }));
 
     let tickets;
@@ -407,7 +481,7 @@ export class NotificationDeliveryService
         await this.prisma.notificationDelivery.update({
           where: { id: delivery.id },
           data: {
-            status: 'delivered',
+            status: 'receipt_confirmed',
             receiptAttempts: delivery.receiptAttempts + 1,
             lockedUntil: null,
             lastError: null,

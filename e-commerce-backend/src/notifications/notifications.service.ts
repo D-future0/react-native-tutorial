@@ -15,6 +15,84 @@ import {
 export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async list(
+    userId: string,
+    input: { limit: number; cursor?: string },
+  ) {
+    if (input.cursor) {
+      const cursor = await this.prisma.notification.findFirst({
+        where: { id: input.cursor, userId },
+        select: { id: true },
+      });
+      if (!cursor) throw new NotFoundException('Notification cursor not found');
+    }
+
+    const records = await this.prisma.notification.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: input.limit + 1,
+      ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+      select: {
+        id: true,
+        type: true,
+        title: true,
+        message: true,
+        data: true,
+        readAt: true,
+        createdAt: true,
+      },
+    });
+    const hasMore = records.length > input.limit;
+    const items = hasMore ? records.slice(0, input.limit) : records;
+    return {
+      items,
+      nextCursor: hasMore ? items.at(-1)?.id ?? null : null,
+    };
+  }
+
+  async markRead(userId: string, id: string) {
+    const result = await this.prisma.notification.updateMany({
+      where: { id, userId, readAt: null },
+      data: { readAt: new Date() },
+    });
+    if (result.count === 0) {
+      const notification = await this.prisma.notification.findFirst({
+        where: { id, userId },
+        select: {
+          id: true,
+          type: true,
+          title: true,
+          message: true,
+          data: true,
+          readAt: true,
+          createdAt: true,
+        },
+      });
+      if (!notification) throw new NotFoundException('Notification not found');
+      return notification;
+    }
+    return this.prisma.notification.findFirstOrThrow({
+      where: { id, userId },
+      select: {
+        id: true,
+        type: true,
+        title: true,
+        message: true,
+        data: true,
+        readAt: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  async markAllRead(userId: string): Promise<{ updatedCount: number }> {
+    const result = await this.prisma.notification.updateMany({
+      where: { userId, readAt: null },
+      data: { readAt: new Date() },
+    });
+    return { updatedCount: result.count };
+  }
+
   async registerDevice(
     userId: string,
     input: DevicePushRegistrationInput,

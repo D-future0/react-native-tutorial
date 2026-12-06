@@ -69,6 +69,7 @@ function createService(products = [product], stockUpdateCount = 1) {
     .fn()
     .mockImplementation(async () => savedIdempotency);
   const notificationOutboxCreate = vi.fn().mockResolvedValue({});
+  const notificationCreate = vi.fn().mockResolvedValue({});
   const transaction = {
     product: {
       findMany: vi.fn().mockResolvedValue(products),
@@ -88,6 +89,7 @@ function createService(products = [product], stockUpdateCount = 1) {
       updateMany: orderUpdateMany,
     },
     notificationOutbox: { create: notificationOutboxCreate },
+    notification: { create: notificationCreate },
     orderIdempotency: {
       findUnique: idempotencyFindUnique,
       create: vi.fn().mockImplementation(async ({ data }) => {
@@ -128,12 +130,18 @@ function createService(products = [product], stockUpdateCount = 1) {
     transactionMock,
     idempotencyFindUnique,
     notificationOutboxCreate,
+    notificationCreate,
   };
 }
 
 describe('OrdersService', () => {
   it('creates a user-owned order using integer prices and atomic stock updates', async () => {
-    const { service, transaction, notificationOutboxCreate } = createService();
+    const {
+      service,
+      transaction,
+      notificationOutboxCreate,
+      notificationCreate,
+    } = createService();
     const input: OrderCreateInput = {
       items: [{ productId: product.id, quantity: 2 }],
       expectedTotalCents: 2468,
@@ -173,8 +181,16 @@ describe('OrdersService', () => {
         payload: expect.objectContaining({
           version: 1,
           type: 'ORDER_CONFIRMED',
-          data: { orderId: 'order-1', orderReference: 'order-1' },
+          data: { orderId: 'order-1' },
         }),
+      }),
+    });
+    expect(notificationCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        eventKey: 'order:order-1:confirmed',
+        userId: 'user-1',
+        type: 'ORDER_CONFIRMED',
+        data: { orderId: 'order-1' },
       }),
     });
     expect(order.totalCents).toBe(2468);
@@ -313,6 +329,7 @@ describe('OrdersService', () => {
       orderUpdateMany,
       orderFindUnique,
       notificationOutboxCreate,
+      notificationCreate,
     } = createService();
     const order = await service.create(
       {
@@ -338,6 +355,12 @@ describe('OrdersService', () => {
         eventKey: 'order:order-1:processing',
         userId: 'user-1',
         payload: expect.objectContaining({ type: 'ORDER_PROCESSING' }),
+      }),
+    });
+    expect(notificationCreate).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        eventKey: 'order:order-1:processing',
+        type: 'ORDER_PROCESSING',
       }),
     });
   });

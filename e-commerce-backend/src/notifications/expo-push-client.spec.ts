@@ -5,9 +5,9 @@ const payload = {
   version: 1 as const,
   type: 'ORDER_CONFIRMED' as const,
   title: 'Order confirmed',
-  message: 'Your order is confirmed.',
+  message: 'Your order has been confirmed.',
   timestamp: '2026-12-03T11:00:00.000Z',
-  data: { orderId: 'order-1', orderReference: 'order-1' },
+  data: { orderId: 'order-1' },
 };
 
 describe('ExpoPushClient', () => {
@@ -41,7 +41,7 @@ describe('ExpoPushClient', () => {
       body: payload.message,
       sound: 'default',
       channelId: 'default',
-      data: payload,
+      data: { ...payload, recipientUserId: 'user-1' },
     };
 
     await expect(new ExpoPushClient().send([message])).resolves.toEqual(
@@ -74,7 +74,7 @@ describe('ExpoPushClient', () => {
           body: payload.message,
           sound: 'default',
           channelId: 'default',
-          data: payload,
+          data: { ...payload, recipientUserId: 'user-1' },
         },
       ]),
     ).rejects.toThrow('Expo Push API returned an invalid ticket response.');

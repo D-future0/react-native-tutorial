@@ -1,38 +1,27 @@
 import type { Href } from 'expo-router';
 import { z } from 'zod';
-import type { ShoppiNotificationPayload } from '../types/notifications';
+import type {
+  RoutableNotificationPayload,
+} from '../types/notifications';
 
 const identifierSchema = z
   .string()
   .min(1)
   .max(128)
   .regex(/^[a-zA-Z0-9_-]+$/);
+const recipientUserIdSchema = identifierSchema;
 const orderDataSchema = z
-  .object({
-    orderId: identifierSchema,
-    orderReference: z.string().trim().min(1).max(64),
-  })
-  .strict();
-const promotionDataSchema = z
-  .object({
-    promotionId: identifierSchema,
-    promoCode: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .regex(/^[a-zA-Z0-9_-]+$/)
-      .optional(),
-  })
+  .object({ orderId: identifierSchema })
   .strict();
 const baseFields = {
   version: z.literal(1),
+  recipientUserId: recipientUserIdSchema,
   title: z.string().trim().min(1).max(120),
   message: z.string().trim().min(1).max(1000),
   timestamp: z.string().datetime(),
 };
 
-export const shoppiNotificationSchema: z.ZodType<ShoppiNotificationPayload> =
+export const shoppiNotificationSchema: z.ZodType<RoutableNotificationPayload> =
   z.discriminatedUnion('type', [
     z
       .object({
@@ -69,18 +58,22 @@ export const shoppiNotificationSchema: z.ZodType<ShoppiNotificationPayload> =
         data: orderDataSchema,
       })
       .strict(),
-    z
-      .object({
-        ...baseFields,
-        type: z.literal('PROMOTION_AVAILABLE'),
-        data: promotionDataSchema,
-      })
-      .strict(),
   ]);
 
 export function parseNotificationPayload(
   raw: unknown,
-): ShoppiNotificationPayload | null {
+): RoutableNotificationPayload | null {
+  if (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'type' in raw &&
+    raw.type === 'PROMOTION_AVAILABLE'
+  ) {
+    console.warn(
+      'Ignored a promotion notification because no authoritative promotion API is available.',
+    );
+    return null;
+  }
   const result = shoppiNotificationSchema.safeParse(raw);
   if (!result.success) {
     console.warn('Ignored an invalid notification payload.');
@@ -90,7 +83,7 @@ export function parseNotificationPayload(
 }
 
 export function resolveNotificationRoute(
-  payload: ShoppiNotificationPayload,
+  payload: RoutableNotificationPayload,
 ): Href {
   switch (payload.type) {
     case 'ORDER_CONFIRMED':
@@ -101,17 +94,6 @@ export function resolveNotificationRoute(
       return {
         pathname: '/orders/[id]',
         params: { id: payload.data.orderId },
-      };
-    case 'PROMOTION_AVAILABLE':
-      return {
-        pathname: '/promotions/[id]',
-        params: {
-          id: payload.data.promotionId,
-          title: payload.title,
-          message: payload.message,
-          timestamp: payload.timestamp,
-          promoCode: payload.data.promoCode,
-        },
       };
   }
 }

@@ -7,9 +7,9 @@ const payload = {
   version: 1 as const,
   type: 'ORDER_SHIPPED' as const,
   title: 'Order shipped',
-  message: 'Order order-1 is on its way.',
+  message: 'Your order is on its way.',
   timestamp: '2026-12-03T11:00:00.000Z',
-  data: { orderId: 'order-1', orderReference: 'order-1' },
+  data: { orderId: 'order-1' },
 };
 const device = {
   id: 'device-1',
@@ -87,11 +87,20 @@ function createService(options?: {
   const devicePushToken = {
     findMany: vi.fn().mockResolvedValue(registeredDevices),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+  };
+  const prismaTransaction = {
+    notificationDelivery,
+    devicePushToken,
   };
   const prisma = {
     notificationOutbox,
     notificationDelivery,
     devicePushToken,
+    $transaction: vi.fn(
+      (callback: (transaction: typeof prismaTransaction) => Promise<unknown>) =>
+        callback(prismaTransaction),
+    ),
   } as unknown as PrismaService;
   const send = vi.fn().mockResolvedValue([{ status: 'ok', id: 'ticket-1' }]);
   const getReceipts = vi
@@ -110,6 +119,7 @@ function createService(options?: {
     notificationOutbox,
     notificationDelivery,
     devicePushToken,
+    prismaTransaction,
   };
 }
 
@@ -172,7 +182,7 @@ describe('NotificationDeliveryService', () => {
         body: payload.message,
         sound: 'default',
         channelId: 'default',
-        data: payload,
+        data: { ...payload, recipientUserId: 'user-1' },
       },
       {
         to: 'ExponentPushToken[second-device]',
@@ -180,7 +190,7 @@ describe('NotificationDeliveryService', () => {
         body: payload.message,
         sound: 'default',
         channelId: 'default',
-        data: payload,
+        data: { ...payload, recipientUserId: 'user-1' },
       },
     ]);
   });
@@ -225,7 +235,7 @@ describe('NotificationDeliveryService', () => {
     );
   });
 
-  it('marks successful receipts as delivered', async () => {
+  it('marks successful receipts as receipt-confirmed', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const { service, getReceipts, notificationDelivery } = createService({
       pendingReceipts: [delivery],
@@ -241,7 +251,7 @@ describe('NotificationDeliveryService', () => {
       expect.objectContaining({
         where: { id: delivery.id },
         data: expect.objectContaining({
-          status: 'delivered',
+          status: 'receipt_confirmed',
           receiptAttempts: 1,
         }),
       }),
@@ -332,5 +342,43 @@ describe('NotificationDeliveryService', () => {
         }),
       }),
     );
+  });
+
+  it('removes registrations inactive for 60 days and retains redacted delivery history', async () => {
+    const { service, devicePushToken, notificationDelivery } = createService();
+    const now = new Date('2026-12-06T12:00:00.000Z');
+    const staleBefore = new Date(now.getTime() - 60 * 24 * 60 * 60_000);
+    devicePushToken.findMany.mockResolvedValue([{ id: 'stale-device' }]);
+
+    await expect(
+      service.cleanupStaleDeviceRegistrations(now),
+    ).resolves.toBe(1);
+
+    expect(devicePushToken.findMany).toHaveBeenNthCalledWith(1, {
+      where: { lastSeenAt: { lt: staleBefore } },
+      select: { id: true },
+      take: 500,
+    });
+    expect(notificationDelivery.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        devicePushTokenId: { in: ['stale-device'] },
+        status: { in: ['pending', 'ticketed'] },
+      },
+      data: {
+        status: 'skipped',
+        lockedUntil: null,
+        lastError: 'stale_device_registration',
+      },
+    });
+    expect(notificationDelivery.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { devicePushTokenId: { in: ['stale-device'] } },
+      data: { expoPushToken: '[redacted]' },
+    });
+    expect(devicePushToken.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: { in: ['stale-device'] },
+        lastSeenAt: { lt: staleBefore },
+      },
+    });
   });
 });

@@ -17,11 +17,12 @@ describe('notification payload validation and routing', () => {
   ] as const)('accepts and routes %s events', (type) => {
     const payload = {
       version: 1,
+      recipientUserId: 'user-123',
       type,
       title: 'Order update',
       message: 'Your order has been updated.',
       timestamp,
-      data: { orderId: 'order-123', orderReference: 'SHP-123' },
+      data: { orderId: 'order-123' },
     } satisfies ShoppiNotificationPayload;
     const parsed = parseNotificationPayload(payload);
 
@@ -32,37 +33,33 @@ describe('notification payload validation and routing', () => {
     });
   });
 
-  it('accepts and routes promotion events with optional promo codes', () => {
-    const payload: ShoppiNotificationPayload = {
+  it('rejects promotion notifications until an authoritative promotion API exists', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const payload = {
       version: 1,
+      recipientUserId: 'user-123',
       type: 'PROMOTION_AVAILABLE',
       title: 'A new offer',
-      message: 'Use this code at checkout.',
+      message: 'A new offer is available.',
       timestamp,
-      data: { promotionId: 'promo-123', promoCode: 'SAVE20' },
+      data: { promotionId: 'promo-123' },
     };
 
-    expect(resolveNotificationRoute(payload)).toEqual({
-      pathname: '/promotions/[id]',
-      params: {
-        id: 'promo-123',
-        title: 'A new offer',
-        message: 'Use this code at checkout.',
-        timestamp,
-        promoCode: 'SAVE20',
-      },
-    });
+    expect(parseNotificationPayload(payload)).toBeNull();
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it('rejects unsupported versions, malformed ids, extra fields, and invalid timestamps', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const valid = {
       version: 1,
+      recipientUserId: 'user-123',
       type: 'ORDER_SHIPPED',
       title: 'Order update',
       message: 'Your order shipped.',
       timestamp,
-      data: { orderId: 'order-123', orderReference: 'SHP-123' },
+      data: { orderId: 'order-123' },
     };
 
     expect(parseNotificationPayload({ ...valid, version: 2 })).toBeNull();
@@ -72,21 +69,28 @@ describe('notification payload validation and routing', () => {
         data: { ...valid.data, orderId: '../private' },
       }),
     ).toBeNull();
+    expect(
+      parseNotificationPayload({
+        ...valid,
+        data: { ...valid.data, orderReference: 'legacy-id' },
+      }),
+    ).toBeNull();
     expect(parseNotificationPayload({ ...valid, url: 'https://example.com' })).toBeNull();
     expect(parseNotificationPayload({ ...valid, timestamp: 'not-a-date' })).toBeNull();
-    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenCalledTimes(5);
     warn.mockRestore();
   });
 
-  it('rejects a promotion code with route or markup characters', () => {
+  it('rejects promotion identifiers until promotions are supported', () => {
     expect(
       parseNotificationPayload({
         version: 1,
+        recipientUserId: 'user-123',
         type: 'PROMOTION_AVAILABLE',
         title: 'Offer',
-        message: 'Use this code.',
+        message: 'New offer.',
         timestamp,
-        data: { promotionId: 'promo-123', promoCode: '../unsafe' },
+        data: { promotionId: '../unsafe' },
       }),
     ).toBeNull();
   });

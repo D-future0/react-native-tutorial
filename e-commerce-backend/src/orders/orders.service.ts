@@ -105,12 +105,20 @@ export class OrdersService {
         throw new NotFoundException(`Order ${id} not found`);
       }
       if (updated.userId) {
+        const event = createOrderNotificationOutboxInput(
+          updated.id,
+          updated.userId,
+          updated.status,
+        );
         await transaction.notificationOutbox.create({
-          data: createOrderNotificationOutboxInput(
-            updated.id,
-            updated.userId,
-            updated.status,
-          ),
+          data: {
+            eventKey: event.eventKey,
+            userId: event.userId,
+            payload: event.payload,
+          },
+        });
+        await transaction.notification.create({
+          data: event.notification,
         });
       }
       return this.deserialize(updated);
@@ -280,12 +288,20 @@ export class OrdersService {
             userId,
           },
         });
+        const event = createOrderNotificationOutboxInput(
+          createdOrder.id,
+          userId,
+          createdOrder.status,
+        );
         await transaction.notificationOutbox.create({
-          data: createOrderNotificationOutboxInput(
-            createdOrder.id,
-            userId,
-            createdOrder.status,
-          ),
+          data: {
+            eventKey: event.eventKey,
+            userId: event.userId,
+            payload: event.payload,
+          },
+        });
+        await transaction.notification.create({
+          data: event.notification,
         });
         await transaction.orderIdempotency.update({
           where: idempotencyWhere,

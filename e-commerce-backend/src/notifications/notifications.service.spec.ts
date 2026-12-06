@@ -10,14 +10,30 @@ function createService() {
   const upsert = vi.fn().mockResolvedValue({ id: 'registration-1' });
   const findUnique = vi.fn();
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const notificationFindFirst = vi.fn();
+  const notificationFindMany = vi.fn().mockResolvedValue([]);
+  const notificationUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const notificationFindFirstOrThrow = vi.fn().mockResolvedValue({
+    id: 'notification-1',
+  });
   const prisma = {
     devicePushToken: { upsert, findUnique, updateMany },
+    notification: {
+      findFirst: notificationFindFirst,
+      findMany: notificationFindMany,
+      updateMany: notificationUpdateMany,
+      findFirstOrThrow: notificationFindFirstOrThrow,
+    },
   } as unknown as PrismaService;
   return {
     service: new NotificationsService(prisma),
     upsert,
     findUnique,
     updateMany,
+    notificationFindFirst,
+    notificationFindMany,
+    notificationUpdateMany,
+    notificationFindFirstOrThrow,
   };
 }
 
@@ -110,5 +126,65 @@ describe('NotificationsService', () => {
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('lists only the authenticated user inbox with cursor pagination', async () => {
+    const {
+      service,
+      notificationFindFirst,
+      notificationFindMany,
+    } = createService();
+    notificationFindFirst.mockResolvedValue({ id: 'cursor-1' });
+    notificationFindMany.mockResolvedValue([{ id: 'notification-2' }]);
+
+    await expect(
+      service.list('user-1', { limit: 1, cursor: 'cursor-1' }),
+    ).resolves.toEqual({
+      items: [{ id: 'notification-2' }],
+      nextCursor: null,
+    });
+    expect(notificationFindFirst).toHaveBeenCalledWith({
+      where: { id: 'cursor-1', userId: 'user-1' },
+      select: { id: true },
+    });
+    expect(notificationFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: 'user-1' },
+        cursor: { id: 'cursor-1' },
+        skip: 1,
+        take: 2,
+      }),
+    );
+  });
+
+  it('does not mark another account notification as read', async () => {
+    const {
+      service,
+      notificationUpdateMany,
+      notificationFindFirst,
+    } = createService();
+    notificationUpdateMany.mockResolvedValue({ count: 0 });
+    notificationFindFirst.mockResolvedValue(null);
+
+    await expect(
+      service.markRead('user-2', 'notification-1'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(notificationUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'notification-1', userId: 'user-2', readAt: null },
+      data: { readAt: expect.any(Date) },
+    });
+  });
+
+  it('marks all unread notifications only for the authenticated account', async () => {
+    const { service, notificationUpdateMany } = createService();
+    notificationUpdateMany.mockResolvedValue({ count: 3 });
+
+    await expect(service.markAllRead('user-1')).resolves.toEqual({
+      updatedCount: 3,
+    });
+    expect(notificationUpdateMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', readAt: null },
+      data: { readAt: expect.any(Date) },
+    });
   });
 });
