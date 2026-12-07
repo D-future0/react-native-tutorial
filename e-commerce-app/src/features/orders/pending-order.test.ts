@@ -89,7 +89,7 @@ describe('pending order storage', () => {
   });
 
   it('schedules bounded retries without changing the order idempotency key', async () => {
-    const pendingOrders = createPendingOrderStore(createMemoryStorage());
+    const pendingOrders = createPendingOrderStore(createMemoryStorage(), () => 0.5);
     await pendingOrders.save(request);
     await pendingOrders.acquireLease(
       request.idempotencyKey,
@@ -104,11 +104,68 @@ describe('pending order storage', () => {
         'lease-one',
         1_500,
       ),
-    ).resolves.toBe(true);
+    ).resolves.toBe('scheduled');
 
     await expect(pendingOrders.get()).resolves.toMatchObject({
       idempotencyKey: request.idempotencyKey,
       recovery: { attempts: 1, nextAttemptAt: 901_500 },
+    });
+  });
+
+  it('adds bounded jitter and stops background retries after the attempt limit', async () => {
+    const pendingOrders = createPendingOrderStore(createMemoryStorage(), () => 1);
+    await pendingOrders.save(request);
+
+    for (let attempt = 1; attempt <= 12; attempt += 1) {
+      await pendingOrders.acquireLease(
+        request.idempotencyKey,
+        `lease-${attempt}`,
+        1_000,
+        100,
+        true,
+      );
+      const result = await pendingOrders.scheduleRetry(
+        request.idempotencyKey,
+        `lease-${attempt}`,
+        1_000,
+      );
+      expect(result).toBe(attempt === 12 ? 'exhausted' : 'scheduled');
+      if (attempt === 1) {
+        await expect(pendingOrders.get()).resolves.toMatchObject({
+          recovery: { nextAttemptAt: 1_081_000 },
+        });
+      }
+      if (attempt === 8) {
+        await expect(pendingOrders.get()).resolves.toMatchObject({
+          recovery: { nextAttemptAt: 86_401_000 },
+        });
+      }
+    }
+
+    await expect(pendingOrders.get()).resolves.toMatchObject({
+      recovery: {
+        attempts: 12,
+        backgroundPausedReason: 'retry-exhausted',
+      },
+    });
+    await expect(
+      pendingOrders.acquireLease(
+        request.idempotencyKey,
+        'background-lease',
+        2_000,
+        100,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      pendingOrders.acquireLease(
+        request.idempotencyKey,
+        'foreground-lease',
+        2_000,
+        100,
+        true,
+      ),
+    ).resolves.toMatchObject({
+      recovery: { backgroundPausedReason: undefined },
     });
   });
 });

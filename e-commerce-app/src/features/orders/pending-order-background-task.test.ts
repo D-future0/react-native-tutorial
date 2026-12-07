@@ -114,6 +114,53 @@ describe('pending checkout background task', () => {
     );
   });
 
+  it('unregisters after authentication blocks background recovery', async () => {
+    const task = await import('./pending-order-background-task');
+    mocks.isRegistered = true;
+    mocks.reconcilePendingOrder.mockResolvedValue({ status: 'auth-required' });
+
+    await task.runPendingOrderBackgroundReconciliation();
+
+    expect(mocks.unregisterTaskAsync).toHaveBeenCalledWith(
+      'shoppi-pending-order-recovery',
+    );
+  });
+
+  it('keeps persistently paused recovery unregistered after app startup', async () => {
+    const task = await import('./pending-order-background-task');
+    mocks.getPendingOrderRequest.mockResolvedValue({
+      idempotencyKey: 'key',
+      recovery: { backgroundPausedReason: 'retry-exhausted' },
+    });
+    mocks.isRegistered = true;
+
+    await task.restorePendingOrderBackgroundTaskRegistration();
+
+    expect(mocks.unregisterTaskAsync).toHaveBeenCalledWith(
+      'shoppi-pending-order-recovery',
+    );
+    expect(mocks.registerTaskAsync).not.toHaveBeenCalled();
+  });
+
+  it('unregisters when the saved request is permanently invalid', async () => {
+    await import('./pending-order-background-task');
+    const { InvalidPendingOrderRequestError } = await import('./pending-order');
+    mocks.isRegistered = true;
+    mocks.reconcilePendingOrder.mockRejectedValue(
+      new InvalidPendingOrderRequestError(),
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(
+      mocks.defined?.({ error: null }),
+    ).resolves.toBe(2);
+    expect(mocks.unregisterTaskAsync).toHaveBeenCalledWith(
+      'shoppi-pending-order-recovery',
+    );
+
+    errorSpy.mockRestore();
+  });
+
   it('reports background reconciliation errors as task failures', async () => {
     await import('./pending-order-background-task');
     mocks.reconcilePendingOrder.mockRejectedValue(new Error('network failed'));

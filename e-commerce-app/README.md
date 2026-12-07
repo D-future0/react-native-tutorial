@@ -67,9 +67,20 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   original account and must be resolved before placing another order.
   A best-effort Expo Background Task may check the same authenticated
   idempotency endpoint while the app is backgrounded; it never submits a
-  checkout. Recovery attempts use an expiring lease and bounded retry schedule
-  in the existing pending-request record. The operating system controls timing
-  (15 minutes is only the requested minimum) and may delay or skip execution.
+  checkout. Recovery attempts use an expiring SecureStore lease and a bounded,
+  jittered retry schedule in the existing pending-request record. The lease is
+  not an atomic cross-runtime mutex: its JavaScript promise queue only
+  serializes operations within one runtime, so foreground and headless runtimes
+  can still overlap. This task only performs read-only status lookups; the
+  server-enforced idempotency key remains the business-safety boundary for any
+  explicit order retry. Authentication failures pause background recovery until
+  a foreground status check; permanent client errors and twelve unsuccessful
+  attempts also stop and unregister the task while preserving the request for
+  foreground recovery. A foreground checkout status check can resume recovery
+  after authentication is restored. The operating system controls timing (15 minutes is only
+  the requested minimum) and may delay or skip execution. The order-recovery
+  task does not flush queued push-device deactivations; those continue to flush
+  through the app's startup and reconnect handlers.
 - Register and sign in with the backend. The access/refresh token pair is stored
   as one SecureStore record on Android/iOS and restored and refreshed on startup.
   Browsers use a single AsyncStorage record because Expo SecureStore is not

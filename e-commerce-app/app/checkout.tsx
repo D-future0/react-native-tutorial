@@ -30,6 +30,7 @@ import {
 } from '../src/features/orders/pending-order-storage';
 import {
   clearPendingOrderWithBackgroundRecovery,
+  restorePendingOrderBackgroundTaskRegistration,
   savePendingOrderWithBackgroundRecovery,
 } from '../src/features/orders/pending-order-background-task';
 import { reconcilePendingOrder } from '../src/features/orders/pending-order-recovery';
@@ -113,7 +114,18 @@ export default function CheckoutScreen() {
 
       pendingOrderRequest.current = pending;
       setHasPendingOrder(true);
-      const recovery = await reconcilePendingOrder({ accessToken });
+      const recovery = await reconcilePendingOrder({
+        accessToken,
+        force: true,
+      });
+      void restorePendingOrderBackgroundTaskRegistration().catch(
+        (error: unknown) => {
+          console.error(
+            'Could not restore pending checkout background recovery after a foreground check.',
+            error,
+          );
+        },
+      );
       if (cancelled) return;
       if (recovery.status === 'account-mismatch') {
         setPendingOrderStatus('account-mismatch');
@@ -136,13 +148,23 @@ export default function CheckoutScreen() {
         router.replace({ pathname: '/orders', params: { placed: recovery.orderId } });
         return;
       }
+      const requiresAuthentication =
+        recovery.status === 'no-session' ||
+        recovery.status === 'auth-required';
+      const recoveryStopped =
+        recovery.status === 'retry-exhausted' ||
+        recovery.status === 'permanently-unrecoverable';
       setPendingOrderStatus(
-        recovery.status === 'no-session' ? 'error' : 'needs-retry',
+        requiresAuthentication || recoveryStopped ? 'error' : 'needs-retry',
       );
       setPendingOrderMessage(
-        recovery.status === 'not-found'
-          ? 'No completed order was found. You can safely retry the saved request with the same idempotency key.'
-          : 'Checkout status is pending. You can check again or retry using the same idempotency key.',
+        requiresAuthentication
+          ? 'Your session needs attention. Sign in again, then check the order status before retrying.'
+          : recoveryStopped
+            ? 'Automatic status checks have stopped. Check the order status again before retrying the saved request.'
+            : recovery.status === 'not-found'
+              ? 'No completed order was found. You can safely retry the saved request with the same idempotency key.'
+              : 'Checkout status is pending. You can check again or retry using the same idempotency key.',
       );
       setCheckedAccessToken(accessToken);
     })().catch((error: unknown) => {
@@ -460,6 +482,14 @@ export default function CheckoutScreen() {
         accessToken,
         force: true,
       });
+      void restorePendingOrderBackgroundTaskRegistration().catch(
+        (error: unknown) => {
+          console.error(
+            'Could not restore pending checkout background recovery after a foreground check.',
+            error,
+          );
+        },
+      );
       if (recovery.status === 'account-mismatch') {
         setPendingOrderStatus('account-mismatch');
         setPendingOrderMessage(
@@ -469,6 +499,22 @@ export default function CheckoutScreen() {
       }
       if (recovery.status === 'found') {
         await finishOrder(recovery.orderId);
+      } else if (
+        recovery.status === 'auth-required' ||
+        recovery.status === 'no-session'
+      ) {
+        setPendingOrderStatus('error');
+        setPendingOrderMessage(
+          'Your session needs attention. Sign in again, then check the order status before retrying.',
+        );
+      } else if (
+        recovery.status === 'retry-exhausted' ||
+        recovery.status === 'permanently-unrecoverable'
+      ) {
+        setPendingOrderStatus('error');
+        setPendingOrderMessage(
+          'Automatic status checks have stopped. Check the order status again before retrying the saved request.',
+        );
       } else if (recovery.status === 'not-found') {
         setPendingOrderStatus('needs-retry');
         setPendingOrderMessage(

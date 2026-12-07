@@ -2,6 +2,7 @@ import { ApiError } from '../lib/api-client';
 import { fetchCurrentUser } from '../auth/api';
 import { getSessionTokens } from '../auth/session';
 import { fetchOrderByIdempotencyKey } from './api';
+import type { PendingOrderBackgroundPauseReason } from './pending-order';
 import { getPendingOrderRequest, pendingOrderStore } from './pending-order-storage';
 
 const RECOVERY_LEASE_MS = 2 * 60_000;
@@ -15,6 +16,9 @@ export type PendingOrderRecoveryResult =
   | { status: 'no-session' }
   | { status: 'account-mismatch' }
   | { status: 'not-found' }
+  | { status: 'auth-required' }
+  | { status: 'retry-exhausted' }
+  | { status: 'permanently-unrecoverable' }
   | { status: 'found'; orderId: string };
 
 interface RecoveryCoordinatorDependencies {
@@ -22,7 +26,7 @@ interface RecoveryCoordinatorDependencies {
   getTokens: typeof getSessionTokens;
   acquireLease: typeof pendingOrderStore.acquireLease;
   completeLease: typeof pendingOrderStore.completeLease;
-  releaseLease: typeof pendingOrderStore.releaseLease;
+  pauseLease: typeof pendingOrderStore.pauseLease;
   scheduleRetry: typeof pendingOrderStore.scheduleRetry;
   validateUser: (accessToken: string) => Promise<{ id: string }>;
   fetchOrder: (
@@ -38,7 +42,7 @@ const defaultDependencies: RecoveryCoordinatorDependencies = {
   getTokens: getSessionTokens,
   acquireLease: pendingOrderStore.acquireLease,
   completeLease: pendingOrderStore.completeLease,
-  releaseLease: pendingOrderStore.releaseLease,
+  pauseLease: pendingOrderStore.pauseLease,
   scheduleRetry: pendingOrderStore.scheduleRetry,
   validateUser: (accessToken) =>
     fetchCurrentUser(accessToken, undefined, false),
@@ -53,6 +57,23 @@ export function createPendingOrderRecoveryCoordinator(
 ) {
   const deps = { ...defaultDependencies, ...dependencies };
 
+  function pausedResult(
+    reason: PendingOrderBackgroundPauseReason,
+  ): PendingOrderRecoveryResult {
+    switch (reason) {
+      case 'auth-required':
+        return { status: 'auth-required' };
+      case 'account-mismatch':
+        return { status: 'account-mismatch' };
+      case 'retry-exhausted':
+        return { status: 'retry-exhausted' };
+      case 'permanent-error':
+        return { status: 'permanently-unrecoverable' };
+      default:
+        return { status: 'not-due' };
+    }
+  }
+
   return async function reconcilePendingOrder(
     options: { accessToken?: string; force?: boolean } = {},
   ): Promise<PendingOrderRecoveryResult> {
@@ -62,7 +83,15 @@ export function createPendingOrderRecoveryCoordinator(
       const accessToken =
         options.accessToken ?? (await deps.getTokens()).accessToken;
       if (!accessToken) return { status: 'no-session' };
-      const user = await deps.validateUser(accessToken);
+      let user: { id: string };
+      try {
+        user = await deps.validateUser(accessToken);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          return { status: 'auth-required' };
+        }
+        throw error;
+      }
       if (user.id !== pending.userId) return { status: 'account-mismatch' };
       return { status: 'found', orderId: pending.recovery.completedOrderId };
     }
@@ -82,6 +111,9 @@ export function createPendingOrderRecoveryCoordinator(
       if (current.recovery?.completedOrderId) {
         return { status: 'found', orderId: current.recovery.completedOrderId };
       }
+      if (current.recovery?.backgroundPausedReason) {
+        return pausedResult(current.recovery.backgroundPausedReason);
+      }
       if (
         current.recovery?.leaseId &&
         (current.recovery.leaseExpiresAt ?? 0) > deps.now()
@@ -95,13 +127,31 @@ export function createPendingOrderRecoveryCoordinator(
       const accessToken =
         options.accessToken ?? (await deps.getTokens()).accessToken;
       if (!accessToken) {
-        await deps.releaseLease(leased.idempotencyKey, leaseId);
+        const paused = await deps.pauseLease(
+          leased.idempotencyKey,
+          leaseId,
+          'auth-required',
+        );
+        if (!paused) {
+          throw new Error(
+            'Pending checkout changed while authentication recovery was being paused.',
+          );
+        }
         return { status: 'no-session' };
       }
 
       const user = await deps.validateUser(accessToken);
       if (user.id !== leased.userId) {
-        await deps.releaseLease(leased.idempotencyKey, leaseId);
+        const paused = await deps.pauseLease(
+          leased.idempotencyKey,
+          leaseId,
+          'account-mismatch',
+        );
+        if (!paused) {
+          throw new Error(
+            'Pending checkout changed while its account mismatch was being recorded.',
+          );
+        }
         return { status: 'account-mismatch' };
       }
 
@@ -114,17 +164,53 @@ export function createPendingOrderRecoveryCoordinator(
       if (!completed) return { status: 'none' };
       return { status: 'found', orderId: order.id };
     } catch (error) {
-      const scheduled = await deps.scheduleRetry(
+      if (error instanceof ApiError && error.status === 401) {
+        const paused = await deps.pauseLease(
+          leased.idempotencyKey,
+          leaseId,
+          'auth-required',
+        );
+        if (!paused) {
+          throw new Error(
+            'Pending checkout changed while authentication recovery was being paused.',
+            { cause: error },
+          );
+        }
+        return { status: 'auth-required' };
+      }
+
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        ![404, 408, 429].includes(error.status)
+      ) {
+        const paused = await deps.pauseLease(
+          leased.idempotencyKey,
+          leaseId,
+          'permanent-error',
+        );
+        if (!paused) {
+          throw new Error(
+            'Pending checkout changed while its unrecoverable error was being recorded.',
+            { cause: error },
+          );
+        }
+        return { status: 'permanently-unrecoverable' };
+      }
+
+      const retry = await deps.scheduleRetry(
         leased.idempotencyKey,
         leaseId,
         deps.now(),
       );
-      if (!scheduled) {
+      if (!retry) {
         throw new Error(
           'Pending checkout changed while its recovery attempt was running.',
           { cause: error },
         );
       }
+      if (retry === 'exhausted') return { status: 'retry-exhausted' };
       if (error instanceof ApiError && error.status === 404) {
         return { status: 'not-found' };
       }

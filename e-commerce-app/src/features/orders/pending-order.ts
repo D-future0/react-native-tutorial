@@ -13,6 +13,20 @@ export interface PendingOrderRecovery {
   leaseId?: string;
   leaseExpiresAt?: number;
   completedOrderId?: string;
+  backgroundPausedReason?: PendingOrderBackgroundPauseReason;
+}
+
+export type PendingOrderBackgroundPauseReason =
+  | 'auth-required'
+  | 'account-mismatch'
+  | 'retry-exhausted'
+  | 'permanent-error';
+
+export class InvalidPendingOrderRequestError extends Error {
+  constructor(cause?: unknown) {
+    super('The saved checkout request is invalid.', { cause });
+    this.name = 'InvalidPendingOrderRequestError';
+  }
 }
 
 interface PendingOrderStorage {
@@ -21,7 +35,13 @@ interface PendingOrderStorage {
   removeItem: () => Promise<void>;
 }
 
-export function createPendingOrderStore(storage: PendingOrderStorage) {
+const MAX_BACKGROUND_RETRY_ATTEMPTS = 12;
+const MAX_RETRY_DELAY_MS = 24 * 60 * 60_000;
+
+export function createPendingOrderStore(
+  storage: PendingOrderStorage,
+  random: () => number = Math.random,
+) {
   let operationQueue: Promise<void> = Promise.resolve();
 
   function serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -37,9 +57,14 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
     const value = await storage.getItem();
     if (value === null) return null;
 
-    const parsed: unknown = JSON.parse(value);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch (error) {
+      throw new InvalidPendingOrderRequestError(error);
+    }
     if (!isPendingOrderRequest(parsed)) {
-      throw new Error('The saved checkout request is invalid.');
+      throw new InvalidPendingOrderRequestError();
     }
     return parsed;
   }
@@ -72,6 +97,7 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
         };
         if (
           recovery.completedOrderId ||
+          (recovery.backgroundPausedReason && !force) ||
           (!force && recovery.nextAttemptAt > now) ||
           (recovery.leaseId && (recovery.leaseExpiresAt ?? 0) > now)
         ) {
@@ -81,6 +107,7 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
           ...request,
           recovery: {
             ...recovery,
+            backgroundPausedReason: undefined,
             leaseId,
             leaseExpiresAt: now + leaseDurationMs,
           },
@@ -120,7 +147,7 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
       idempotencyKey: string,
       leaseId: string,
       now: number,
-    ): Promise<boolean> {
+    ): Promise<'scheduled' | 'exhausted' | false> {
       return serialize(async () => {
         const request = await read();
         if (
@@ -131,7 +158,25 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
           return false;
         }
         const attempts = request.recovery.attempts + 1;
-        const delay = Math.min(24 * 60 * 60_000, 15 * 60_000 * 2 ** (attempts - 1));
+        if (attempts >= MAX_BACKGROUND_RETRY_ATTEMPTS) {
+          await write({
+            ...request,
+            recovery: {
+              attempts,
+              nextAttemptAt: 0,
+              backgroundPausedReason: 'retry-exhausted',
+            },
+          });
+          return 'exhausted';
+        }
+        const baseDelay = Math.min(
+          MAX_RETRY_DELAY_MS,
+          15 * 60_000 * 2 ** (attempts - 1),
+        );
+        const jitter = 0.8 + Math.max(0, Math.min(1, random())) * 0.4;
+        const delay = Math.round(
+          Math.min(MAX_RETRY_DELAY_MS, baseDelay * jitter),
+        );
         await write({
           ...request,
           recovery: {
@@ -139,11 +184,15 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
             nextAttemptAt: now + delay,
           },
         });
-        return true;
+        return 'scheduled';
       });
     },
 
-    releaseLease(idempotencyKey: string, leaseId: string): Promise<boolean> {
+    pauseLease(
+      idempotencyKey: string,
+      leaseId: string,
+      reason: PendingOrderBackgroundPauseReason,
+    ): Promise<boolean> {
       return serialize(async () => {
         const request = await read();
         if (
@@ -158,6 +207,7 @@ export function createPendingOrderStore(storage: PendingOrderStorage) {
           recovery: {
             attempts: request.recovery.attempts,
             nextAttemptAt: request.recovery.nextAttemptAt,
+            backgroundPausedReason: reason,
           },
         });
         return true;
@@ -235,6 +285,12 @@ function isPendingOrderRequest(value: unknown): value is PendingOrderRequest {
     (!('completedOrderId' in recovery) ||
       recovery.completedOrderId === undefined ||
       (typeof recovery.completedOrderId === 'string' &&
-        recovery.completedOrderId.length > 0))
+        recovery.completedOrderId.length > 0)) &&
+    (!('backgroundPausedReason' in recovery) ||
+      recovery.backgroundPausedReason === undefined ||
+      recovery.backgroundPausedReason === 'auth-required' ||
+      recovery.backgroundPausedReason === 'account-mismatch' ||
+      recovery.backgroundPausedReason === 'retry-exhausted' ||
+      recovery.backgroundPausedReason === 'permanent-error')
   );
 }

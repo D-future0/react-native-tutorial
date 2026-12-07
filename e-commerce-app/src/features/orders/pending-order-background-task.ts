@@ -2,6 +2,7 @@ import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 import NetInfo from '@react-native-community/netinfo';
 import { reconcilePendingOrder } from './pending-order-recovery';
+import { InvalidPendingOrderRequestError } from './pending-order';
 import {
   clearPendingOrderRequest,
   getPendingOrderRequest,
@@ -17,7 +18,15 @@ export async function runPendingOrderBackgroundReconciliation(): Promise<void> {
   const connectivity = await NetInfo.fetch();
   if (!isNetworkOnline(connectivity)) return;
   const result = await reconcilePendingOrder();
-  if (result.status === 'found' || result.status === 'none') {
+  if (
+    result.status === 'found' ||
+    result.status === 'none' ||
+    result.status === 'no-session' ||
+    result.status === 'auth-required' ||
+    result.status === 'account-mismatch' ||
+    result.status === 'retry-exhausted' ||
+    result.status === 'permanently-unrecoverable'
+  ) {
     await unregisterPendingOrderBackgroundTask();
   }
 }
@@ -32,6 +41,16 @@ if (!TaskManager.isTaskDefined(PENDING_ORDER_RECOVERY_TASK)) {
       await runPendingOrderBackgroundReconciliation();
       return BackgroundTask.BackgroundTaskResult.Success;
     } catch (taskError) {
+      if (taskError instanceof InvalidPendingOrderRequestError) {
+        try {
+          await unregisterPendingOrderBackgroundTask();
+        } catch (unregisterError) {
+          console.error(
+            'Could not unregister recovery for an invalid saved checkout.',
+            unregisterError,
+          );
+        }
+      }
       console.error('Could not reconcile the pending checkout in background.', taskError);
       return BackgroundTask.BackgroundTaskResult.Failed;
     }
@@ -62,7 +81,11 @@ export async function unregisterPendingOrderBackgroundTask(): Promise<void> {
 
 export async function restorePendingOrderBackgroundTaskRegistration(): Promise<void> {
   const pending = await getPendingOrderRequest();
-  if (pending && !pending.recovery?.completedOrderId) {
+  if (
+    pending &&
+    !pending.recovery?.completedOrderId &&
+    !pending.recovery?.backgroundPausedReason
+  ) {
     await ensurePendingOrderBackgroundTaskRegistered();
   } else {
     await unregisterPendingOrderBackgroundTask();

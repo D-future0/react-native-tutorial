@@ -16,6 +16,16 @@ vi.mock('../auth/session', () => ({
   getSessionTokens: mocks.getSessionTokens,
 }));
 
+vi.mock('./pending-order-storage', () => ({
+  getPendingOrderRequest: vi.fn(),
+  pendingOrderStore: {
+    acquireLease: vi.fn(),
+    completeLease: vi.fn(),
+    pauseLease: vi.fn(),
+    scheduleRetry: vi.fn(),
+  },
+}));
+
 const request: PendingOrderRequest = {
   userId: 'user-1',
   idempotencyKey: '48d7b05e-9543-4f54-b31f-20be1e842a00',
@@ -39,14 +49,16 @@ function createCoordinator() {
   });
   const validateUser = vi.fn().mockResolvedValue({ id: 'user-1' });
   const fetchOrder = vi.fn().mockResolvedValue({ id: 'order-1' });
+  const pauseLease = vi.fn(store.pauseLease);
+  const scheduleRetry = vi.fn(store.scheduleRetry);
   let now = 100_000;
   let leaseNumber = 0;
   const reconcile = createPendingOrderRecoveryCoordinator({
     getPending: store.get,
     acquireLease: store.acquireLease,
     completeLease: store.completeLease,
-    releaseLease: store.releaseLease,
-    scheduleRetry: store.scheduleRetry,
+    pauseLease,
+    scheduleRetry,
     getTokens: mocks.getSessionTokens.mockResolvedValue({
       accessToken: 'access-token',
       refreshToken: 'refresh-token',
@@ -61,6 +73,8 @@ function createCoordinator() {
     reconcile,
     validateUser,
     fetchOrder,
+    pauseLease,
+    scheduleRetry,
     setNow(value: number) {
       now = value;
     },
@@ -130,5 +144,55 @@ describe('pending checkout recovery coordinator', () => {
       status: 'account-mismatch',
     });
     expect(context.fetchOrder).not.toHaveBeenCalled();
+    await expect(context.store.get()).resolves.toMatchObject({
+      recovery: { backgroundPausedReason: 'account-mismatch' },
+    });
+  });
+
+  it('pauses background recovery after an expired-session response without retrying', async () => {
+    const context = createCoordinator();
+    await context.store.save(request);
+    context.validateUser.mockRejectedValue(new ApiError('Unauthorized', 401));
+
+    await expect(context.reconcile()).resolves.toEqual({
+      status: 'auth-required',
+    });
+
+    expect(context.scheduleRetry).not.toHaveBeenCalled();
+    expect(context.pauseLease).toHaveBeenCalledWith(
+      request.idempotencyKey,
+      'lease-1',
+      'auth-required',
+    );
+    await expect(context.store.get()).resolves.toMatchObject({
+      recovery: { backgroundPausedReason: 'auth-required' },
+    });
+    await expect(context.reconcile()).resolves.toEqual({
+      status: 'auth-required',
+    });
+    expect(context.validateUser).toHaveBeenCalledOnce();
+
+    context.validateUser.mockResolvedValue({ id: 'user-1' });
+    await expect(
+      context.reconcile({ accessToken: 'fresh-access-token', force: true }),
+    ).resolves.toEqual({ status: 'found', orderId: 'order-1' });
+    expect(context.fetchOrder).toHaveBeenCalledWith(
+      'fresh-access-token',
+      request.idempotencyKey,
+    );
+  });
+
+  it('pauses background recovery for permanent client errors', async () => {
+    const context = createCoordinator();
+    await context.store.save(request);
+    context.fetchOrder.mockRejectedValue(new ApiError('Forbidden', 403));
+
+    await expect(context.reconcile()).resolves.toEqual({
+      status: 'permanently-unrecoverable',
+    });
+    expect(context.scheduleRetry).not.toHaveBeenCalled();
+    await expect(context.store.get()).resolves.toMatchObject({
+      recovery: { backgroundPausedReason: 'permanent-error' },
+    });
   });
 });
