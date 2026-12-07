@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   netInfoFetch: vi.fn(),
   reconcilePendingOrder: vi.fn(),
   getPendingOrderRequest: vi.fn(),
+  resumePendingOrderRecoveryForUser: vi.fn(),
 }));
 
 vi.mock('expo-background-task', () => ({
@@ -39,6 +40,8 @@ vi.mock('./pending-order-recovery', () => ({
 vi.mock('./pending-order-storage', () => ({
   clearPendingOrderRequest: vi.fn(),
   getPendingOrderRequest: mocks.getPendingOrderRequest,
+  resumePendingOrderRecoveryForUser:
+    mocks.resumePendingOrderRecoveryForUser,
   savePendingOrderRequest: vi.fn(),
 }));
 
@@ -68,6 +71,7 @@ describe('pending checkout background task', () => {
       idempotencyKey: 'key',
       recovery: undefined,
     });
+    mocks.resumePendingOrderRecoveryForUser.mockResolvedValue(false);
   });
 
   it('defines the task at module scope and registers it idempotently', async () => {
@@ -139,6 +143,46 @@ describe('pending checkout background task', () => {
     expect(mocks.unregisterTaskAsync).toHaveBeenCalledWith(
       'shoppi-pending-order-recovery',
     );
+    expect(mocks.registerTaskAsync).not.toHaveBeenCalled();
+  });
+
+  it('resumes an auth-paused recovery after the owning user signs in', async () => {
+    const task = await import('./pending-order-background-task');
+    mocks.getPendingOrderRequest
+      .mockResolvedValueOnce({
+        userId: 'user-1',
+        idempotencyKey: 'key',
+        recovery: { backgroundPausedReason: 'auth-required' },
+      })
+      .mockResolvedValueOnce({
+        userId: 'user-1',
+        idempotencyKey: 'key',
+        recovery: { attempts: 1, nextAttemptAt: 0 },
+      });
+    mocks.resumePendingOrderRecoveryForUser.mockResolvedValue(true);
+
+    await task.restorePendingOrderBackgroundTaskRegistration('user-1');
+
+    expect(mocks.resumePendingOrderRecoveryForUser).toHaveBeenCalledWith(
+      'user-1',
+    );
+    expect(mocks.registerTaskAsync).toHaveBeenCalledWith(
+      'shoppi-pending-order-recovery',
+      { minimumInterval: 15 },
+    );
+  });
+
+  it('does not resume an auth-paused request for a different account', async () => {
+    const task = await import('./pending-order-background-task');
+    mocks.getPendingOrderRequest.mockResolvedValue({
+      userId: 'user-1',
+      idempotencyKey: 'key',
+      recovery: { backgroundPausedReason: 'auth-required' },
+    });
+
+    await task.restorePendingOrderBackgroundTaskRegistration('user-2');
+
+    expect(mocks.resumePendingOrderRecoveryForUser).not.toHaveBeenCalled();
     expect(mocks.registerTaskAsync).not.toHaveBeenCalled();
   });
 

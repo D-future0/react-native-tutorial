@@ -6,6 +6,7 @@ import { InvalidPendingOrderRequestError } from './pending-order';
 import {
   clearPendingOrderRequest,
   getPendingOrderRequest,
+  resumePendingOrderRecoveryForUser,
   savePendingOrderRequest,
 } from './pending-order-storage';
 import type { PendingOrderRequest } from './pending-order';
@@ -79,8 +80,19 @@ export async function unregisterPendingOrderBackgroundTask(): Promise<void> {
   }
 }
 
-export async function restorePendingOrderBackgroundTaskRegistration(): Promise<void> {
-  const pending = await getPendingOrderRequest();
+export async function restorePendingOrderBackgroundTaskRegistration(
+  authenticatedUserId?: string | null,
+): Promise<void> {
+  let pending = await getPendingOrderRequest();
+  if (
+    pending?.recovery?.backgroundPausedReason === 'auth-required' &&
+    authenticatedUserId === pending.userId
+  ) {
+    const resumed = await resumePendingOrderRecoveryForUser(
+      authenticatedUserId,
+    );
+    if (resumed) pending = await getPendingOrderRequest();
+  }
   if (
     pending &&
     !pending.recovery?.completedOrderId &&

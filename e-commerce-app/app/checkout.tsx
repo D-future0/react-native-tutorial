@@ -118,7 +118,7 @@ export default function CheckoutScreen() {
         accessToken,
         force: true,
       });
-      void restorePendingOrderBackgroundTaskRegistration().catch(
+      void restorePendingOrderBackgroundTaskRegistration(userId).catch(
         (error: unknown) => {
           console.error(
             'Could not restore pending checkout background recovery after a foreground check.',
@@ -181,7 +181,7 @@ export default function CheckoutScreen() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, clearCart]);
+  }, [accessToken, clearCart, userId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -482,7 +482,7 @@ export default function CheckoutScreen() {
         accessToken,
         force: true,
       });
-      void restorePendingOrderBackgroundTaskRegistration().catch(
+      void restorePendingOrderBackgroundTaskRegistration(userId).catch(
         (error: unknown) => {
           console.error(
             'Could not restore pending checkout background recovery after a foreground check.',

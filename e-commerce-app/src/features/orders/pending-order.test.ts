@@ -168,4 +168,30 @@ describe('pending order storage', () => {
       recovery: { backgroundPausedReason: undefined },
     });
   });
+
+  it('resumes only an authentication-paused request for its owning user', async () => {
+    const pendingOrders = createPendingOrderStore(createMemoryStorage());
+    await pendingOrders.save({
+      ...request,
+      recovery: {
+        attempts: 2,
+        nextAttemptAt: 50_000,
+        backgroundPausedReason: 'auth-required',
+      },
+    });
+
+    await expect(
+      pendingOrders.resumeAfterAuthentication('user-2'),
+    ).resolves.toBe(false);
+    await expect(
+      pendingOrders.resumeAfterAuthentication('user-1'),
+    ).resolves.toBe(true);
+    await expect(pendingOrders.get()).resolves.toMatchObject({
+      userId: 'user-1',
+      recovery: { attempts: 2, nextAttemptAt: 0 },
+    });
+    await expect(pendingOrders.get()).resolves.not.toHaveProperty(
+      'recovery.backgroundPausedReason',
+    );
+  });
 });

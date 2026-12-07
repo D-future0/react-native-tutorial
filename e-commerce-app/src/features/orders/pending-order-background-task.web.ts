@@ -17,7 +17,9 @@ export function unregisterPendingOrderBackgroundTask(): Promise<void> {
   return Promise.resolve();
 }
 
-export async function restorePendingOrderBackgroundTaskRegistration(): Promise<void> {
+export async function restorePendingOrderBackgroundTaskRegistration(
+  _authenticatedUserId?: string | null,
+): Promise<void> {
   await getPendingOrderRequest();
 }
 

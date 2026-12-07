@@ -213,6 +213,24 @@ export function createPendingOrderStore(
         return true;
       });
     },
+
+    resumeAfterAuthentication(userId: string): Promise<boolean> {
+      return serialize(async () => {
+        const request = await read();
+        if (
+          !request ||
+          request.userId !== userId ||
+          request.recovery?.backgroundPausedReason !== 'auth-required'
+        ) {
+          return false;
+        }
+        const recovery = { ...request.recovery };
+        delete recovery.backgroundPausedReason;
+        recovery.nextAttemptAt = 0;
+        await write({ ...request, recovery });
+        return true;
+      });
+    },
   };
 }
 

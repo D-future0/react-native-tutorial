@@ -39,6 +39,7 @@ const productQueryPersister = createAsyncStoragePersister({
 export default function RootLayout() {
   const isHydrated = useAuthStore((state) => state.isHydrated);
   const accessToken = useAuthStore((state) => state.accessToken);
+  const userId = useAuthStore((state) => state.userId);
   const setAccessToken = useAuthStore((state) => state.setAccessToken);
   const setHydrated = useAuthStore((state) => state.setHydrated);
   const loadTheme = usePreferencesStore((state) => state.loadTheme);
@@ -79,7 +80,9 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (!isHydrated) return;
-    void restorePendingOrderBackgroundTaskRegistration().catch(
+    void restorePendingOrderBackgroundTaskRegistration(
+      accessToken ? userId : null,
+    ).catch(
       (error: unknown) => {
         console.error(
           'Could not restore pending checkout background recovery.',
@@ -87,7 +90,7 @@ export default function RootLayout() {
         );
       },
     );
-  }, [isHydrated]);
+  }, [accessToken, isHydrated, userId]);
 
   useEffect(() => {
     if (!isHydrated) return;

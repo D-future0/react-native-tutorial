@@ -74,7 +74,8 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   can still overlap. This task only performs read-only status lookups; the
   server-enforced idempotency key remains the business-safety boundary for any
   explicit order retry. Authentication failures pause background recovery until
-  a foreground status check; permanent client errors and twelve unsuccessful
+  the owning user signs in again; startup and subsequent sign-in resume its
+  schedule. Permanent client errors and twelve unsuccessful
   attempts also stop and unregister the task while preserving the request for
   foreground recovery. A foreground checkout status check can resume recovery
   after authentication is restored. The operating system controls timing (15 minutes is only
