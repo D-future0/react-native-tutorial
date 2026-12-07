@@ -12,3 +12,4 @@ const pendingOrderStore = createPendingOrderStore({
 export const getPendingOrderRequest = pendingOrderStore.get;
 export const savePendingOrderRequest = pendingOrderStore.save;
 export const clearPendingOrderRequest = pendingOrderStore.clear;
+export { pendingOrderStore };

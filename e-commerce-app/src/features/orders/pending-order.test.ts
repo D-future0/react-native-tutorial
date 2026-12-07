@@ -57,4 +57,58 @@ describe('pending order storage', () => {
     expect(await pendingOrders.get()).toBeNull();
     expect(storage.removeItem).toHaveBeenCalledOnce();
   });
+
+  it('grants one active recovery lease and reclaims it after expiry', async () => {
+    const pendingOrders = createPendingOrderStore(createMemoryStorage());
+    await pendingOrders.save(request);
+
+    await expect(
+      pendingOrders.acquireLease(
+        request.idempotencyKey,
+        'lease-one',
+        1_000,
+        100,
+      ),
+    ).resolves.toMatchObject({ recovery: { leaseId: 'lease-one' } });
+    await expect(
+      pendingOrders.acquireLease(
+        request.idempotencyKey,
+        'lease-two',
+        1_050,
+        100,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      pendingOrders.acquireLease(
+        request.idempotencyKey,
+        'lease-three',
+        1_101,
+        100,
+      ),
+    ).resolves.toMatchObject({ recovery: { leaseId: 'lease-three' } });
+  });
+
+  it('schedules bounded retries without changing the order idempotency key', async () => {
+    const pendingOrders = createPendingOrderStore(createMemoryStorage());
+    await pendingOrders.save(request);
+    await pendingOrders.acquireLease(
+      request.idempotencyKey,
+      'lease-one',
+      1_000,
+      100,
+    );
+
+    await expect(
+      pendingOrders.scheduleRetry(
+        request.idempotencyKey,
+        'lease-one',
+        1_500,
+      ),
+    ).resolves.toBe(true);
+
+    await expect(pendingOrders.get()).resolves.toMatchObject({
+      idempotencyKey: request.idempotencyKey,
+      recovery: { attempts: 1, nextAttemptAt: 901_500 },
+    });
+  });
 });

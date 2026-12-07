@@ -43,10 +43,11 @@ export function updateOrderStatus(
 export function fetchOrderByIdempotencyKey(
   token: string,
   idempotencyKey: string,
+  refreshOnUnauthorized = true,
 ): Promise<Order> {
   return apiRequest<Order>(
     `/orders/idempotency/${encodeURIComponent(idempotencyKey)}`,
-    { token },
+    { token, refreshOnUnauthorized },
   );
 }
 

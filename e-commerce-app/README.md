@@ -65,6 +65,11 @@ that app origin (for example, `http://172.20.10.13:8081`) to the backend's
   The saved request includes the delivery address. Browser AsyncStorage does
   not provide native SecureStore protections. A pending checkout is tied to its
   original account and must be resolved before placing another order.
+  A best-effort Expo Background Task may check the same authenticated
+  idempotency endpoint while the app is backgrounded; it never submits a
+  checkout. Recovery attempts use an expiring lease and bounded retry schedule
+  in the existing pending-request record. The operating system controls timing
+  (15 minutes is only the requested minimum) and may delay or skip execution.
 - Register and sign in with the backend. The access/refresh token pair is stored
   as one SecureStore record on Android/iOS and restored and refreshed on startup.
   Browsers use a single AsyncStorage record because Expo SecureStore is not
@@ -231,5 +236,8 @@ npx tsc --noEmit
   the order is recovered by its persisted idempotency key or safely retried with
   the exact same request. Confirm another signed-in account cannot recover or
   resubmit that pending request.
+- On physical Android and iOS builds, trigger and interrupt the background
+  recovery task; verify an interrupted lease expires, recovery uses only the
+  existing idempotency lookup, and no offline order is submitted automatically.
 - Reject the native screen-capture and iOS app-switcher protection APIs in a
   test build and verify protected routes keep their sensitive content hidden.

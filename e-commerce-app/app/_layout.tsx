@@ -21,6 +21,7 @@ import {
   installPushNotificationLifecycle,
   registerDeviceOnAuthenticatedStartup,
 } from '../src/features/notifications/push-notification-service';
+import { restorePendingOrderBackgroundTaskRegistration } from '../src/features/orders/pending-order-background-task';
 import {
   isPersistableProductQuery,
   PRODUCT_QUERY_CACHE_KEY,
@@ -75,6 +76,18 @@ export default function RootLayout() {
   }, [restoreSession]);
 
   useEffect(() => installAppSwitcherProtection(), []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    void restorePendingOrderBackgroundTaskRegistration().catch(
+      (error: unknown) => {
+        console.error(
+          'Could not restore pending checkout background recovery.',
+          error,
+        );
+      },
+    );
+  }, [isHydrated]);
 
   useEffect(() => {
     if (!isHydrated) return;

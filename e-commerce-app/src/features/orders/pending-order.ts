@@ -4,6 +4,15 @@ export interface PendingOrderRequest {
   userId: string;
   idempotencyKey: string;
   input: CreateOrderInput;
+  recovery?: PendingOrderRecovery;
+}
+
+export interface PendingOrderRecovery {
+  attempts: number;
+  nextAttemptAt: number;
+  leaseId?: string;
+  leaseExpiresAt?: number;
+  completedOrderId?: string;
 }
 
 interface PendingOrderStorage {
@@ -13,24 +22,146 @@ interface PendingOrderStorage {
 }
 
 export function createPendingOrderStore(storage: PendingOrderStorage) {
+  let operationQueue: Promise<void> = Promise.resolve();
+
+  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = operationQueue.then(operation);
+    operationQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async function read(): Promise<PendingOrderRequest | null> {
+    const value = await storage.getItem();
+    if (value === null) return null;
+
+    const parsed: unknown = JSON.parse(value);
+    if (!isPendingOrderRequest(parsed)) {
+      throw new Error('The saved checkout request is invalid.');
+    }
+    return parsed;
+  }
+
+  async function write(request: PendingOrderRequest): Promise<void> {
+    await storage.setItem(JSON.stringify(request));
+  }
+
   return {
-    async get(): Promise<PendingOrderRequest | null> {
-      const value = await storage.getItem();
-      if (value === null) return null;
+    get: () => serialize(read),
 
-      const parsed: unknown = JSON.parse(value);
-      if (!isPendingOrderRequest(parsed)) {
-        throw new Error('The saved checkout request is invalid.');
-      }
-      return parsed;
+    save: (request: PendingOrderRequest) =>
+      serialize(() => write(request)),
+
+    clear: () => serialize(() => storage.removeItem()),
+
+    acquireLease(
+      idempotencyKey: string,
+      leaseId: string,
+      now: number,
+      leaseDurationMs: number,
+      force = false,
+    ): Promise<PendingOrderRequest | null> {
+      return serialize(async () => {
+        const request = await read();
+        if (!request || request.idempotencyKey !== idempotencyKey) return null;
+        const recovery = request.recovery ?? {
+          attempts: 0,
+          nextAttemptAt: 0,
+        };
+        if (
+          recovery.completedOrderId ||
+          (!force && recovery.nextAttemptAt > now) ||
+          (recovery.leaseId && (recovery.leaseExpiresAt ?? 0) > now)
+        ) {
+          return null;
+        }
+        const leasedRequest: PendingOrderRequest = {
+          ...request,
+          recovery: {
+            ...recovery,
+            leaseId,
+            leaseExpiresAt: now + leaseDurationMs,
+          },
+        };
+        await write(leasedRequest);
+        return leasedRequest;
+      });
     },
 
-    async save(request: PendingOrderRequest): Promise<void> {
-      await storage.setItem(JSON.stringify(request));
+    completeLease(
+      idempotencyKey: string,
+      leaseId: string,
+      orderId: string,
+    ): Promise<boolean> {
+      return serialize(async () => {
+        const request = await read();
+        if (
+          !request ||
+          request.idempotencyKey !== idempotencyKey ||
+          request.recovery?.leaseId !== leaseId
+        ) {
+          return false;
+        }
+        await write({
+          ...request,
+          recovery: {
+            attempts: request.recovery.attempts,
+            nextAttemptAt: 0,
+            completedOrderId: orderId,
+          },
+        });
+        return true;
+      });
     },
 
-    async clear(): Promise<void> {
-      await storage.removeItem();
+    scheduleRetry(
+      idempotencyKey: string,
+      leaseId: string,
+      now: number,
+    ): Promise<boolean> {
+      return serialize(async () => {
+        const request = await read();
+        if (
+          !request ||
+          request.idempotencyKey !== idempotencyKey ||
+          request.recovery?.leaseId !== leaseId
+        ) {
+          return false;
+        }
+        const attempts = request.recovery.attempts + 1;
+        const delay = Math.min(24 * 60 * 60_000, 15 * 60_000 * 2 ** (attempts - 1));
+        await write({
+          ...request,
+          recovery: {
+            attempts,
+            nextAttemptAt: now + delay,
+          },
+        });
+        return true;
+      });
+    },
+
+    releaseLease(idempotencyKey: string, leaseId: string): Promise<boolean> {
+      return serialize(async () => {
+        const request = await read();
+        if (
+          !request ||
+          request.idempotencyKey !== idempotencyKey ||
+          request.recovery?.leaseId !== leaseId
+        ) {
+          return false;
+        }
+        await write({
+          ...request,
+          recovery: {
+            attempts: request.recovery.attempts,
+            nextAttemptAt: request.recovery.nextAttemptAt,
+          },
+        });
+        return true;
+      });
     },
   };
 }
@@ -53,7 +184,7 @@ function isPendingOrderRequest(value: unknown): value is PendingOrderRequest {
     return false;
   }
   const input = value.input;
-  return (
+  const validInput = (
     'items' in input &&
     Array.isArray(input.items) &&
     input.items.length > 0 &&
@@ -77,5 +208,33 @@ function isPendingOrderRequest(value: unknown): value is PendingOrderRequest {
     typeof input.deliveryAddress === 'string' &&
     input.deliveryAddress.trim().length > 0 &&
     input.deliveryAddress.length <= 500
+  );
+  if (!validInput) return false;
+  if (!('recovery' in value)) return true;
+  if (value.recovery === undefined) return true;
+  if (typeof value.recovery !== 'object' || value.recovery === null) {
+    return false;
+  }
+  const recovery = value.recovery;
+  return (
+    'attempts' in recovery &&
+    typeof recovery.attempts === 'number' &&
+    Number.isSafeInteger(recovery.attempts) &&
+    recovery.attempts >= 0 &&
+    'nextAttemptAt' in recovery &&
+    typeof recovery.nextAttemptAt === 'number' &&
+    (Number.isFinite(recovery.nextAttemptAt) ||
+      recovery.nextAttemptAt === Number.POSITIVE_INFINITY) &&
+    (!('leaseId' in recovery) ||
+      recovery.leaseId === undefined ||
+      (typeof recovery.leaseId === 'string' && recovery.leaseId.length > 0)) &&
+    (!('leaseExpiresAt' in recovery) ||
+      recovery.leaseExpiresAt === undefined ||
+      (typeof recovery.leaseExpiresAt === 'number' &&
+        Number.isFinite(recovery.leaseExpiresAt))) &&
+    (!('completedOrderId' in recovery) ||
+      recovery.completedOrderId === undefined ||
+      (typeof recovery.completedOrderId === 'string' &&
+        recovery.completedOrderId.length > 0))
   );
 }

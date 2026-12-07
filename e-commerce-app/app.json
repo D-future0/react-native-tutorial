@@ -48,7 +48,8 @@
           "cameraPermission": "Allow Shoppi to take a profile photo.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-background-task"
     ],
     "extra": {
       "router": {

@@ -21,16 +21,19 @@ import { ApiError } from '../src/features/lib/api-client';
 import { cartProductsQueryKey } from '../src/features/cart/background-refresh';
 import { useCartStore } from '../src/features/cart/store';
 import { useCreateOrder } from '../src/features/orders/hooks';
-import { fetchCurrentUser } from '../src/features/auth/api';
 import { useAuthStore } from '../src/features/auth/store';
 import { appLifecycleManager } from '../src/features/lib/app-lifecycle';
 import { useSensitiveScreenProtection } from '../src/features/lib/sensitive-screen-protection';
 import { useNetworkOnline } from '../src/features/lib/network-manager';
 import {
-  clearPendingOrderRequest,
   getPendingOrderRequest,
-  savePendingOrderRequest,
 } from '../src/features/orders/pending-order-storage';
+import {
+  clearPendingOrderWithBackgroundRecovery,
+  savePendingOrderWithBackgroundRecovery,
+} from '../src/features/orders/pending-order-background-task';
+import { reconcilePendingOrder } from '../src/features/orders/pending-order-recovery';
+import { fetchCurrentUser } from '../src/features/auth/api';
 import type { PendingOrderRequest } from '../src/features/orders/pending-order';
 import { fetchOrderByIdempotencyKey } from '../src/features/orders/api';
 import { formatPrice, theme } from '../src/theme';
@@ -45,6 +48,7 @@ export default function CheckoutScreen() {
   const clearCart = useCartStore((state) => state.clearCart);
   const refreshError = useCartStore((state) => state.refreshError);
   const accessToken = useAuthStore((state) => state.accessToken);
+  const userId = useAuthStore((state) => state.userId);
   const isOnline = useNetworkOnline();
   const { mutateAsync, isPending } = useCreateOrder();
   const queryClient = useQueryClient();
@@ -109,9 +113,9 @@ export default function CheckoutScreen() {
 
       pendingOrderRequest.current = pending;
       setHasPendingOrder(true);
-      const user = await fetchCurrentUser(accessToken);
+      const recovery = await reconcilePendingOrder({ accessToken });
       if (cancelled) return;
-      if (user.id !== pending.userId) {
+      if (recovery.status === 'account-mismatch') {
         setPendingOrderStatus('account-mismatch');
         setPendingOrderMessage(
           'A previous checkout belongs to a different account. Sign in to that account to recover it before placing another order.',
@@ -120,37 +124,27 @@ export default function CheckoutScreen() {
         return;
       }
 
-      try {
-        const order = await fetchOrderByIdempotencyKey(
-          accessToken,
-          pending.idempotencyKey,
+      if (recovery.status === 'found') {
+        await clearPendingOrderWithBackgroundRecovery().catch(
+          (error: unknown) => {
+            console.error('Could not clear the recovered checkout request.', error);
+          },
         );
         if (cancelled) return;
-        await clearPendingOrderRequest().catch((error: unknown) => {
-          console.error('Could not clear the recovered checkout request.', error);
-        });
         pendingOrderRequest.current = null;
-        setHasPendingOrder(false);
         clearCart();
-        router.replace({ pathname: '/orders', params: { placed: order.id } });
-      } catch (error) {
-        if (cancelled) return;
-        if (error instanceof ApiError && error.status === 404) {
-          setPendingOrderStatus('needs-retry');
-          setPendingOrderMessage(
-            'No completed order was found. You can safely retry the saved request with the same idempotency key.',
-          );
-          setCheckedAccessToken(accessToken);
-          return;
-        }
-        setPendingOrderStatus('error');
-        setPendingOrderMessage(
-          error instanceof Error
-            ? `The previous order status could not be checked: ${error.message}`
-            : 'The previous order status could not be checked. Try again before placing another order.',
-        );
-        setCheckedAccessToken(accessToken);
+        router.replace({ pathname: '/orders', params: { placed: recovery.orderId } });
+        return;
       }
+      setPendingOrderStatus(
+        recovery.status === 'no-session' ? 'error' : 'needs-retry',
+      );
+      setPendingOrderMessage(
+        recovery.status === 'not-found'
+          ? 'No completed order was found. You can safely retry the saved request with the same idempotency key.'
+          : 'Checkout status is pending. You can check again or retry using the same idempotency key.',
+      );
+      setCheckedAccessToken(accessToken);
     })().catch((error: unknown) => {
       if (cancelled) return;
       setPendingOrderStatus('error');
@@ -299,6 +293,14 @@ export default function CheckoutScreen() {
     setSubmitError(null);
     setPendingOrderStatus('checking');
     setPendingOrderMessage(null);
+    if (request.userId !== userId) {
+      setPendingOrderStatus('account-mismatch');
+      setPendingOrderMessage(
+        'A previous checkout belongs to a different account. Sign in to that account to recover it before placing another order.',
+      );
+      orderSubmissionInProgress.current = false;
+      return;
+    }
     if (!isOnline) {
       setSubmitError(
         'You’re offline. Your bag is saved, but orders are not queued. Reconnect to place your order.',
@@ -351,7 +353,7 @@ export default function CheckoutScreen() {
         }
 
         try {
-          await clearPendingOrderRequest();
+          await clearPendingOrderWithBackgroundRecovery();
           pendingOrderRequest.current = null;
           setHasPendingOrder(false);
           setPendingOrderStatus('none');
@@ -379,7 +381,7 @@ export default function CheckoutScreen() {
 
   async function finishOrder(orderId: string) {
     try {
-      await clearPendingOrderRequest();
+      await clearPendingOrderWithBackgroundRecovery();
     } catch (error) {
       console.error('Could not clear the completed checkout request.', error);
     }
@@ -429,7 +431,7 @@ export default function CheckoutScreen() {
     try {
       const user = await fetchCurrentUser(accessToken);
       request.userId = user.id;
-      await savePendingOrderRequest(request);
+      await savePendingOrderWithBackgroundRecovery(request);
       pendingOrderRequest.current = request;
       setHasPendingOrder(true);
       setCheckedAccessToken(accessToken);
@@ -454,33 +456,37 @@ export default function CheckoutScreen() {
     setPendingOrderStatus('checking');
     setPendingOrderMessage(null);
     try {
-      const user = await fetchCurrentUser(accessToken);
-      if (user.id !== pending.userId) {
+      const recovery = await reconcilePendingOrder({
+        accessToken,
+        force: true,
+      });
+      if (recovery.status === 'account-mismatch') {
         setPendingOrderStatus('account-mismatch');
         setPendingOrderMessage(
           'A previous checkout belongs to a different account. Sign in to that account to recover it before placing another order.',
         );
         return;
       }
-      const order = await fetchOrderByIdempotencyKey(
-        accessToken,
-        pending.idempotencyKey,
-      );
-      await finishOrder(order.id);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
+      if (recovery.status === 'found') {
+        await finishOrder(recovery.orderId);
+      } else if (recovery.status === 'not-found') {
         setPendingOrderStatus('needs-retry');
         setPendingOrderMessage(
           'No completed order was found. You can safely retry the saved request with the same idempotency key.',
         );
       } else {
+        setPendingOrderStatus('needs-retry');
+        setPendingOrderMessage(
+          'Checkout status is being reconciled. Retry the status check shortly.',
+        );
+      }
+    } catch (error) {
         setPendingOrderStatus('error');
         setPendingOrderMessage(
           error instanceof Error
             ? `The previous order status could not be checked: ${error.message}`
             : 'The previous order status could not be checked. Try again before placing another order.',
         );
-      }
     } finally {
       orderSubmissionInProgress.current = false;
     }
