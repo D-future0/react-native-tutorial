@@ -20,8 +20,8 @@ export default function RootLayout({
       <body>
         <header className="site-header">
           <Link className="brand" href="/" aria-label="Shoppi home">
-            <span className="brand-mark">S</span>
-            <span>Shoppi</span>
+            
+            <span>Shoppi<span className="brand-dot">.</span></span>
           </Link>
           <a className="header-link" href="#get-the-app">
             Get the app
