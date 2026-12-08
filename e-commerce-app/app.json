@@ -2,11 +2,13 @@
   "expo": {
     "name": "Shoppi",
     "slug": "shoppi",
+    "scheme": "shoppi",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
+      "bundleIdentifier": "com.textnstation.shoppi",
       "supportsTablet": true,
       "infoPlist": {
         "NSAppTransportSecurity": {
@@ -15,6 +17,7 @@
       }
     },
     "android": {
+      "package": "com.textnstation.shoppi",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",

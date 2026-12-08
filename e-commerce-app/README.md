@@ -189,9 +189,9 @@ orders may be cancelled while Confirmed or Processing. Completed and cancelled
 orders are terminal. These transitions are enforced by the backend, which
 checks the user's current database role on every management request.
 
-## Lifecycle, session recovery, and privacy
+## Lifecycle, session recovery and privacy
 
-The app tracks active, inactive, and background transitions through a shared
+The app tracks active, inactive and background transitions through a shared
 lifecycle manager. It tolerates an initially unavailable native app state,
 ignores duplicate transitions, and records the duration of actual background
 sessions.
@@ -201,12 +201,12 @@ background session and while the device is online. Sessions away for at least
 five minutes are validated through the existing authentication and refresh
 flow. Concurrent refreshes share the session manager's in-flight operation; an
 expired or revoked session is cleared without redirect loops. Recovery refreshes
-only relevant cart-product data, preserves cached data, and coalesces overlapping
+only relevant cart-product data, preserves cached data and coalesces overlapping
 recovery events. Offline returns keep cached data available without invalidating
 queries.
 
 Native screen-capture protection is active while these sensitive routes are
-focused: profile, bag, checkout, and order history. Android uses the native
+focused: profile, bag, checkout and order history. Android uses the native
 screen-capture prevention flag, which also protects app-switcher previews. iOS
 blocks screenshots and recordings on protected routes and blurs the app preview
 in the app switcher. Protection is released when a protected route loses focus.
@@ -235,7 +235,7 @@ npx tsc --noEmit
 ## Offline release checks
 
 - Load the catalog while online, terminate and relaunch the app in airplane
-  mode, and verify saved products, product details, and the bag are visible with
+  mode, and verify saved products, product details and the bag are visible with
   offline/stale notices.
 - Reconnect and verify the catalog and bag refresh. Test a removed product and
   a stock reduction; removed or unavailable items must not be orderable.
@@ -244,12 +244,12 @@ npx tsc --noEmit
 - Double-tap checkout and verify only one request is sent. Simulate a lost
   response while checkout remains open, retry, and verify the same idempotency
   key returns the original order without decrementing stock twice.
-- Terminate the app after an ambiguous submission, reopen checkout, and verify
+- Terminate the app after an ambiguous submission, reopen checkout and verify
   the order is recovered by its persisted idempotency key or safely retried with
   the exact same request. Confirm another signed-in account cannot recover or
   resubmit that pending request.
 - On physical Android and iOS builds, trigger and interrupt the background
   recovery task; verify an interrupted lease expires, recovery uses only the
-  existing idempotency lookup, and no offline order is submitted automatically.
+  existing idempotency lookup and no offline order is submitted automatically.
 - Reject the native screen-capture and iOS app-switcher protection APIs in a
   test build and verify protected routes keep their sensitive content hidden.
