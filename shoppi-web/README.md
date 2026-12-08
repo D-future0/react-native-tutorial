@@ -37,20 +37,35 @@ Until configured with valid values, each verification endpoint returns HTTP
 HTTPS at the exact domain used by the native app, without redirecting either
 verification URL.
 
+The app's Android package name and iOS bundle identifier are both
+`com.textnstation.shoppi`. Android's SHA-256 value must be the certificate
+fingerprint for the key used to sign Play Store installs (the Play App Signing
+certificate when Play App Signing is enabled), not an arbitrary local
+debug/upload certificate. From `e-commerce-app`, create/manage the EAS
+Android keystore with `npx eas-cli credentials -p android`, then copy the
+matching production profile's SHA256 Fingerprint into
+`ANDROID_SHA256_CERT_FINGERPRINTS`. If the EAS account has no keystore yet,
+run `npx eas-cli build -p android --profile production` and follow the prompt
+to generate one; never commit or share the keystore or its passwords.
+
+`APPLE_TEAM_ID` is the 10-character Team ID shown in the Apple Developer
+account's Membership details. It is not the Expo account name or EAS project
+ID. The iOS bundle ID is already configured as `com.textnstation.shoppi`.
+
 The native Android package and iOS bundle identifier are both
 `com.textnstation.shoppi`. Keep these values aligned with the Android and Apple
-store records. Also configure that same domain in the native app: add the iOS Associated
-Domains entitlement (`applinks:<domain>`) and Android verified App Link intent
-filters for the desired paths, and set the matching iOS bundle ID and Android
-package name. The Expo app currently has a `shoppi` custom URL scheme for the
-landing page's explicit “Open Shoppi” action; rebuild the native app after
-changing native linking configuration. A production domain and platform IDs
-are intentionally not guessed in this repository.
+store records. The Expo app config already associates
+`shoppi.textnstation.com` with `/products/*`, `/orders/*`, and
+`/promotions/*`; rebuild the native app after changing native linking
+configuration.
 
 Orders are private and are never fetched by this public site. Promotion details
 are not shown because the backend does not yet expose an authoritative public
 promotion endpoint. Product details are fetched from the backend's public
-`GET /products/:id` endpoint and cached for at most 60 seconds.
+`GET /products/:id` endpoint, validated before rendering, and cached for at
+most 60 seconds. The current backend catalog stores integer USD cents; it does
+not expose per-product currency, so the web fallback formats that documented
+catalog currency as USD using Nigerian locale conventions.
 
 ## Domain deployment
 

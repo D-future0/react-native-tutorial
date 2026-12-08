@@ -152,6 +152,7 @@ export default function RootLayout() {
             <Stack.Screen name="products/[id]" />
             <Stack.Screen name="orders/[id]" />
             <Stack.Screen name="promotions/[id]" />
+            <Stack.Screen name="deep-link" />
             <Stack.Screen name="checkout" />
             <Stack.Screen name="orders/index" />
             <Stack.Screen name="staff/orders" />

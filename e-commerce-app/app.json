@@ -9,6 +9,9 @@
     "userInterfaceStyle": "light",
     "ios": {
       "bundleIdentifier": "com.textnstation.shoppi",
+      "associatedDomains": [
+        "applinks:shoppi.textnstation.com"
+      ],
       "supportsTablet": true,
       "infoPlist": {
         "NSAppTransportSecurity": {
@@ -18,6 +21,33 @@
     },
     "android": {
       "package": "com.textnstation.shoppi",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "shoppi.textnstation.com",
+              "pathPrefix": "/products/"
+            },
+            {
+              "scheme": "https",
+              "host": "shoppi.textnstation.com",
+              "pathPrefix": "/orders/"
+            },
+            {
+              "scheme": "https",
+              "host": "shoppi.textnstation.com",
+              "pathPrefix": "/promotions/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ],
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",

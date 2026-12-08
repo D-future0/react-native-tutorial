@@ -1,15 +1,11 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-
-interface Product {
-  id: string;
-  name: string;
-  description: string | null;
-  priceCents: number;
-  stockQuantity: number;
-  imageUrl: string;
-}
+import {
+  formatProductPrice,
+  parseProduct,
+  type Product,
+} from '@/lib/products';
 
 type ProductLookup =
   | { status: 'found'; product: Product }
@@ -29,21 +25,15 @@ async function getProduct(id: string): Promise<ProductLookup> {
     if (!response.ok) {
       throw new Error(`Product API returned HTTP ${response.status}.`);
     }
-    return {
-      status: 'found',
-      product: (await response.json()) as Product,
-    };
+    const product = parseProduct(await response.json());
+    if (!product || product.id !== id) {
+      throw new Error('Product API returned an invalid product.');
+    }
+    return { status: 'found', product };
   } catch (error) {
     console.error('Could not load the public product page.', error);
     return { status: 'unavailable' };
   }
-}
-
-function formatPrice(priceCents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(priceCents / 100);
 }
 
 export default async function ProductPage({
@@ -97,7 +87,9 @@ export default async function ProductPage({
         <div className="product-copy">
           <p className="eyebrow">SHOPPI COLLECTION</p>
           <h1>{product.name}</h1>
-          <p className="product-price">{formatPrice(product.priceCents)}</p>
+          <p className="product-price">
+            {formatProductPrice(product.priceCents)}
+          </p>
           <p className="product-description">
             {product.description || 'A thoughtful find from the Shoppi collection.'}
           </p>

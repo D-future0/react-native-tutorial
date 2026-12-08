@@ -1,5 +1,5 @@
 import { useQueryClient, useQuery } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   Image,
@@ -31,6 +31,7 @@ import {
 } from '../../src/features/auth/session-manager';
 import { useAuthStore } from '../../src/features/auth/store';
 import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
+import { parseShoppiPath } from '../../src/features/lib/deep-links';
 import { loginSchema, registerSchema } from '../../src/features/auth/validation';
 import {
   selectImage,
@@ -56,6 +57,10 @@ type ImageUploadStage = 'idle' | 'processing' | 'uploading';
 type AvatarModal = 'actions' | 'confirm-delete' | 'viewer' | null;
 
 export default function ProfileScreen() {
+  const { returnTo: rawReturnTo } = useLocalSearchParams<{
+    returnTo?: string | string[];
+  }>();
+  const returnTo = Array.isArray(rawReturnTo) ? rawReturnTo[0] : rawReturnTo;
   const protectionStatus = useSensitiveScreenProtection('profile');
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((state) => state.accessToken);
@@ -138,6 +143,11 @@ export default function ProfileScreen() {
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       setPassword('');
       setConfirmPassword('');
+      const returnRoute =
+        typeof returnTo === 'string' ? parseShoppiPath(returnTo) : null;
+      if (returnRoute?.pathname === '/orders/[id]') {
+        router.replace(returnRoute);
+      }
     } catch (error) {
       setFormError(
         error instanceof Error ? error.message : 'Could not sign in right now.',

@@ -173,6 +173,18 @@ with missing, invalid, unexpected fields, unsafe IDs, invalid timestamps, or
 unknown versions and event types are ignored. Deploy the backend notification
 migrations before using the inbox or delivery worker.
 
+## Website links
+
+The native app is associated with `shoppi.textnstation.com` for product,
+order, and promotion links. Android App Links use the website's
+`/.well-known/assetlinks.json`; iOS Universal Links use
+`/.well-known/apple-app-site-association`. Incoming native URLs are sanitized
+by the centralized deep-link parser and accept only those route types and
+safe identifiers. Order links pass through an authentication gate and return
+to the requested order after sign-in; the backend still enforces order
+ownership. Rebuild and reinstall the native app after changing association
+configuration.
+
 ## Staff order management
 
 The profile screen shows **Manage customer orders** only to accounts whose
