@@ -12,6 +12,7 @@ import {
   saveSessionTokens,
 } from './session';
 import { prepareDeviceDeactivationForLogout } from '../notifications/push-notification-service';
+import { clearPendingOrderLinkIntent } from '../lib/pending-order-link-intent';
 import type { AuthResponse } from '../types';
 
 let refreshInFlight: {
@@ -319,6 +320,7 @@ async function clearFailedSession(
 
 export async function logoutSession(): Promise<void> {
   const accessToken = useAuthStore.getState().accessToken;
+  clearPendingOrderLinkIntent();
   sessionGeneration += 1;
   logoutOperations += 1;
   clearAuthenticatedSession();

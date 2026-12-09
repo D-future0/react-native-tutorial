@@ -7,6 +7,10 @@ import {
   parseShoppiPath,
   shoppiRouteToPath,
 } from '../src/features/lib/deep-links';
+import {
+  clearPendingOrderLinkIntent,
+  setPendingOrderLinkIntent,
+} from '../src/features/lib/pending-order-link-intent';
 
 export default function DeepLinkScreen() {
   const { target: rawTarget } = useLocalSearchParams<{
@@ -29,12 +33,17 @@ export default function DeepLinkScreen() {
 
     handledTarget.current = target;
     if (!accessToken || !userId) {
+      if (!setPendingOrderLinkIntent(shoppiRouteToPath(route))) {
+        clearPendingOrderLinkIntent();
+        router.replace('/');
+        return;
+      }
       router.replace({
         pathname: '/(tabs)/profile',
-        params: { returnTo: shoppiRouteToPath(route) },
       });
       return;
     }
+    clearPendingOrderLinkIntent();
     router.replace(route);
   }, [accessToken, isHydrated, target, userId]);
 

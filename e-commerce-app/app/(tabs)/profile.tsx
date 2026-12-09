@@ -1,6 +1,6 @@
 import { useQueryClient, useQuery } from '@tanstack/react-query';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Image,
   KeyboardAvoidingView,
@@ -31,7 +31,11 @@ import {
 } from '../../src/features/auth/session-manager';
 import { useAuthStore } from '../../src/features/auth/store';
 import { useSensitiveScreenProtection } from '../../src/features/lib/sensitive-screen-protection';
-import { parseShoppiPath } from '../../src/features/lib/deep-links';
+import {
+  clearPendingOrderLinkIntent,
+  consumePendingOrderLinkIntent,
+  getPendingOrderLinkIntent,
+} from '../../src/features/lib/pending-order-link-intent';
 import { loginSchema, registerSchema } from '../../src/features/auth/validation';
 import {
   selectImage,
@@ -57,10 +61,6 @@ type ImageUploadStage = 'idle' | 'processing' | 'uploading';
 type AvatarModal = 'actions' | 'confirm-delete' | 'viewer' | null;
 
 export default function ProfileScreen() {
-  const { returnTo: rawReturnTo } = useLocalSearchParams<{
-    returnTo?: string | string[];
-  }>();
-  const returnTo = Array.isArray(rawReturnTo) ? rawReturnTo[0] : rawReturnTo;
   const protectionStatus = useSensitiveScreenProtection('profile');
   const queryClient = useQueryClient();
   const accessToken = useAuthStore((state) => state.accessToken);
@@ -89,6 +89,9 @@ export default function ProfileScreen() {
   const [retryableUpload, setRetryableUpload] = useState(false);
   const [avatarModal, setAvatarModal] = useState<AvatarModal>(null);
   const [deletingAvatar, setDeletingAvatar] = useState(false);
+  const [pendingOrderLink, setPendingOrderLink] = useState(
+    () => getPendingOrderLinkIntent()?.path ?? null,
+  );
   const uploadInFlight = useRef(false);
   const uploadController = useRef<AbortController | null>(null);
 
@@ -101,6 +104,15 @@ export default function ProfileScreen() {
     profileImage.currentUri ?? profile.data?.avatarUrl ?? null;
   const displayedAvatarUri = profileImage.selectedUri ?? savedAvatarUri;
   const hasSavedAvatar = Boolean(savedAvatarUri);
+
+  useFocusEffect(
+    useCallback(() => {
+      setPendingOrderLink(getPendingOrderLinkIntent()?.path ?? null);
+      return () => {
+        clearPendingOrderLinkIntent();
+      };
+    }, []),
+  );
 
   useEffect(
     () => () => {
@@ -143,8 +155,8 @@ export default function ProfileScreen() {
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       setPassword('');
       setConfirmPassword('');
-      const returnRoute =
-        typeof returnTo === 'string' ? parseShoppiPath(returnTo) : null;
+      const returnRoute = consumePendingOrderLinkIntent(authResponse.user.id);
+      setPendingOrderLink(null);
       if (returnRoute?.pathname === '/orders/[id]') {
         router.replace(returnRoute);
       }
@@ -159,6 +171,8 @@ export default function ProfileScreen() {
 
   async function signOut() {
     setFormError(null);
+    clearPendingOrderLinkIntent();
+    setPendingOrderLink(null);
     uploadController.current?.abort();
     setBusy(true);
     try {
@@ -617,6 +631,20 @@ export default function ProfileScreen() {
             <Text style={styles.privacy}>
               Your password is never saved on this device.
             </Text>
+            {pendingOrderLink ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  clearPendingOrderLinkIntent();
+                  setPendingOrderLink(null);
+                }}
+                style={styles.cancelOrderLink}
+              >
+                <Text style={styles.cancelOrderLinkText}>
+                  Cancel opening this order
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
 
@@ -829,6 +857,13 @@ const styles = StyleSheet.create({
   error: { marginTop: 12, color: theme.colors.danger, fontSize: 12, lineHeight: 18 },
   submitButton: { marginTop: 20 },
   privacy: { marginTop: 12, color: theme.colors.muted, fontSize: 11, textAlign: 'center' },
+  cancelOrderLink: { alignSelf: 'center', marginTop: 14, padding: 8 },
+  cancelOrderLinkText: {
+    color: theme.colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
   accountLoading: { minHeight: 180, marginTop: 16 },
   accountCard: {
     marginTop: 18,

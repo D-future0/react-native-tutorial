@@ -180,10 +180,11 @@ order, and promotion links. Android App Links use the website's
 `/.well-known/assetlinks.json`; iOS Universal Links use
 `/.well-known/apple-app-site-association`. Incoming native URLs are sanitized
 by the centralized deep-link parser and accept only those route types and
-safe identifiers. Order links pass through an authentication gate and return
-to the requested order after sign-in; the backend still enforces order
-ownership. Rebuild and reinstall the native app after changing association
-configuration.
+safe identifiers. An unauthenticated order link is held in memory for up to
+ten minutes, revalidated and consumed once after sign-in. It is cleared on
+cancellation, leaving the authentication screen, sign-out, or account change;
+the backend still enforces order ownership. Rebuild and reinstall the native
+app after changing association configuration.
 
 ## Staff order management
 
