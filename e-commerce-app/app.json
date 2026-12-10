@@ -82,7 +82,9 @@
           "microphonePermission": false
         }
       ],
-      "expo-background-task"
+      "expo-background-task",
+      "expo-font",
+      "expo-status-bar"
     ],
     "extra": {
       "router": {
