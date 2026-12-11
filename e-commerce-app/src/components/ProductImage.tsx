@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { theme } from '../theme';
@@ -14,11 +14,22 @@ export default function ProductImage({
   name,
   style,
 }: ProductImageProps) {
-  const [failed, setFailed] = useState(false);
+  return (
+    <ProductImageContent
+      key={imageUrl}
+      imageUrl={imageUrl}
+      name={name}
+      style={style}
+    />
+  );
+}
 
-  useEffect(() => {
-    setFailed(false);
-  }, [imageUrl]);
+function ProductImageContent({
+  imageUrl,
+  name,
+  style,
+}: ProductImageProps) {
+  const [failed, setFailed] = useState(false);
 
   return (
     <View style={[styles.frame, style]}>

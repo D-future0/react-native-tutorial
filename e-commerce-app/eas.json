@@ -1,11 +1,16 @@
+
 {
   "cli": {
     "version": ">=28.2.0 <29.0.0"
   },
   "build": {
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "environment": "preview"
     },
-    "production": {}
+    "production": {
+      "distribution": "store",
+      "environment": "production"
+    }
   }
 }
