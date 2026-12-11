@@ -1,7 +1,8 @@
 
 {
   "cli": {
-    "version": ">=28.2.0 <29.0.0"
+    "version": ">=28.2.0 <29.0.0",
+    "appVersionSource": "remote"
   },
   "build": {
     "preview": {
@@ -10,7 +11,8 @@
     },
     "production": {
       "distribution": "store",
-      "environment": "production"
+      "environment": "production",
+      "autoIncrement": true
     }
   }
 }
