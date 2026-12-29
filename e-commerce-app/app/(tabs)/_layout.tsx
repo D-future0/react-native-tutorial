@@ -1,9 +1,11 @@
 import { Tabs } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCartStore } from '../../src/features/cart/store';
 import { theme } from '../../src/theme';
 
 export default function TabLayout() {
+  const insets = useSafeAreaInsets();
   const cartCount = useCartStore((state) =>
     state.items.reduce((total, item) => total + item.quantity, 0),
   );
@@ -16,8 +18,9 @@ export default function TabLayout() {
         tabBarInactiveTintColor: theme.colors.muted,
         tabBarLabelStyle: { fontSize: 11, fontWeight: '600', marginBottom: 3 },
         tabBarStyle: {
-          height: 66,
+          height: 66 + insets.bottom,
           paddingTop: 7,
+          paddingBottom: insets.bottom,
           borderTopColor: theme.colors.line,
           backgroundColor: theme.colors.surface,
         },

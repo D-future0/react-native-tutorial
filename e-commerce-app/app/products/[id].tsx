@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Button from '../../src/components/Button';
+import CartButton from '../../src/components/CartButton';
 import ErrorState from '../../src/components/ErrorState';
 import LoadingState from '../../src/components/LoadingState';
 import ProductImage from '../../src/components/ProductImage';
@@ -100,14 +101,7 @@ export default function ProductDetailScreen() {
           <Feather name="arrow-left" size={16} color={theme.colors.ink} />
           <Text style={styles.backText}>Back to shop</Text>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open your bag"
-          onPress={() => router.push('/(tabs)/cart')}
-          style={styles.bagButton}
-        >
-          <Feather name="shopping-bag" size={20} color={theme.colors.ink} />
-        </Pressable>
+        <CartButton style={styles.bagButton} />
       </View>
       <ScrollView contentContainerStyle={styles.content}>
         <ProductImage

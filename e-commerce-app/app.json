@@ -10,7 +10,7 @@
     "ios": {
       "bundleIdentifier": "com.textnstation.shoppi",
       "associatedDomains": [
-        "applinks:shoppi.textnstation.com"
+        "applinks:shoppi-web.vercel.app"
       ],
       "supportsTablet": true,
       "infoPlist": {
@@ -21,6 +21,7 @@
     },
     "android": {
       "package": "com.textnstation.shoppi",
+      "googleServicesFile": "./google-services.json",
       "intentFilters": [
         {
           "action": "VIEW",
@@ -28,17 +29,17 @@
           "data": [
             {
               "scheme": "https",
-              "host": "shoppi.textnstation.com",
+              "host": "shoppi-web.vercel.app",
               "pathPrefix": "/products/"
             },
             {
               "scheme": "https",
-              "host": "shoppi.textnstation.com",
+              "host": "shoppi-web.vercel.app",
               "pathPrefix": "/orders/"
             },
             {
               "scheme": "https",
-              "host": "shoppi.textnstation.com",
+              "host": "shoppi-web.vercel.app",
               "pathPrefix": "/promotions/"
             }
           ],
@@ -50,8 +51,8 @@
       ],
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/icon.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -66,8 +67,25 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
       "expo-secure-store",
       "expo-notifications",
+      [
+  "expo-build-properties",
+  {
+    "android": {
+      "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends androidx.work.InputMerger { <init>(); }"
+    }
+  }
+],
       [
         "expo-location",
         {
@@ -84,7 +102,8 @@
       ],
       "expo-background-task",
       "expo-font",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-build-properties"
     ],
     "extra": {
       "router": {

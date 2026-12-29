@@ -12,6 +12,11 @@ interface ApiErrorBody {
   error?: string;
 }
 
+const API_UNAVAILABLE_MESSAGE =
+  'Shoppi is having trouble connecting right now. Check your internet or mobile data and try again.';
+const SERVER_ERROR_MESSAGE =
+  'Shoppi is having trouble right now. Please try again shortly.';
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -37,9 +42,8 @@ export async function apiRequest<T>(
   options: RequestOptions = {},
 ): Promise<T> {
   if (!apiBaseUrl) {
-    throw new Error(
-      'API URL is not configured. Set EXPO_PUBLIC_API_URL in the app .env file.',
-    );
+    console.error('EXPO_PUBLIC_API_URL is not configured for this app build.');
+    throw new Error(SERVER_ERROR_MESSAGE);
   }
 
   let response = await sendRequest(path, options, apiBaseUrl);
@@ -76,23 +80,31 @@ async function sendRequest(
     if (error instanceof Error && error.name === 'AbortError') {
       throw error;
     }
-    throw new Error(
-      `Could not connect to the store API at ${apiBaseUrl}. Check the server and EXPO_PUBLIC_API_URL.`,
-    );
+    throw new Error(API_UNAVAILABLE_MESSAGE);
   }
 }
 
 async function readResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get('content-type') ?? '';
-  const data: unknown = contentType.includes('application/json')
-    ? await response.json()
-    : await response.text();
+  let data: unknown;
+  try {
+    data = contentType.includes('application/json')
+      ? await response.json()
+      : await response.text();
+  } catch {
+    throw new Error(SERVER_ERROR_MESSAGE);
+  }
 
   if (!response.ok) {
     const body = isApiErrorBody(data) ? data : undefined;
-    const message = Array.isArray(body?.message)
-      ? body.message.join(', ')
-      : body?.message ?? body?.error ?? `Request failed (${response.status})`;
+    const message =
+      response.status >= 500
+        ? SERVER_ERROR_MESSAGE
+        : Array.isArray(body?.message)
+          ? body.message.join(', ')
+          : body?.message ??
+            body?.error ??
+            'We could not complete that request. Please try again.';
     throw new ApiError(message, response.status);
   }
 

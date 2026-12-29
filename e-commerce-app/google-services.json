@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "147464223216",
+    "project_id": "shoppi-78354",
+    "storage_bucket": "shoppi-78354.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:147464223216:android:e3eaae33d982c3a0dac535",
+        "android_client_info": {
+          "package_name": "com.textnstation.shoppi"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAGbovw6wqsM6qwYqCbqrqRi5fHf3rYm6g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

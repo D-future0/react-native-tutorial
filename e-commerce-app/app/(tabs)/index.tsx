@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import CartButton from '../../src/components/CartButton';
 import ErrorState from '../../src/components/ErrorState';
 import LoadingState from '../../src/components/LoadingState';
 import ProductCard from '../../src/components/ProductCard';
@@ -154,14 +155,7 @@ export default function DiscoverScreen() {
                 <Text style={styles.eyebrow}>THE GOOD STUFF</Text>
                 <Text style={styles.brand}>Shoppi<Text style={styles.brandDot}>.</Text></Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open your bag"
-                onPress={() => router.push('/(tabs)/cart')}
-                style={styles.bagButton}
-              >
-                <Feather name="shopping-bag" size={20} color={theme.colors.ink} />
-              </Pressable>
+              <CartButton style={styles.bagButton} />
             </View>
 
             <View style={styles.hero}>

@@ -58,6 +58,40 @@ describe('apiRequest access-token refresh', () => {
     });
   });
 
+  it('shows friendly connectivity guidance without exposing API configuration', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockRejectedValue(
+        new TypeError('Network request failed'),
+      ),
+    );
+
+    const error = await apiRequest('/auth/login').catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : '';
+    expect(message).toBe(
+      'Shoppi is having trouble connecting right now. Check your internet or mobile data and try again.',
+    );
+    expect(message).not.toContain('EXPO_PUBLIC_API_URL');
+    expect(message).not.toContain('store.test');
+  });
+
+  it('replaces internal server error details with a friendly message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        jsonResponse(500, { message: 'Prisma connection pool exhausted' }),
+      ),
+    );
+
+    await expect(apiRequest('/auth/login')).rejects.toThrow(
+      'Shoppi is having trouble right now. Please try again shortly.',
+    );
+  });
+
   it('shares one rotation across three concurrent protected requests', async () => {
     const fetchMock = vi.fn<typeof fetch>((_input, init) => {
       const authorization = new Headers(init?.headers).get('Authorization');
