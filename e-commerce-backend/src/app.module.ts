@@ -21,9 +21,11 @@ import {
 import { NotificationsService } from './notifications/notifications.service.js';
 import { ExpoPushClient } from './notifications/expo-push-client.js';
 import { NotificationDeliveryService } from './notifications/notification-delivery.service.js';
+import { HealthModule } from './health/health.module.js';
 
 @Module({
   imports: [
+    HealthModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (env: Record<string, unknown>) => {
@@ -67,5 +69,6 @@ import { NotificationDeliveryService } from './notifications/notification-delive
     ExpoPushClient,
     NotificationDeliveryService,
   ],
+  exports: [PrismaService],
 })
 export class AppModule {}
