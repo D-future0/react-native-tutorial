@@ -6,10 +6,30 @@ export interface HealthStatus {
   database: 'ok' | 'unavailable';
 }
 
-export const HEALTH_DATABASE_TIMEOUT_MS = 2000;
+export const HEALTH_DATABASE_TIMEOUT_MS = 1000;
+export const HEALTH_CACHE_TTL_MS = 3000;
+
+const HEALTHY: HealthStatus = { status: 'ok', database: 'ok' };
+const UNHEALTHY: HealthStatus = {
+  status: 'unavailable',
+  database: 'unavailable',
+};
+
+interface ReadinessProbe {
+  response: Promise<HealthStatus>;
+  timedOut: boolean;
+}
+
+interface CachedReadiness {
+  result: HealthStatus;
+  expiresAt: number;
+}
 
 @Injectable()
 export class HealthService {
+  private cachedReadiness?: CachedReadiness;
+  private inFlightProbe?: ReadinessProbe;
+
   constructor(private readonly prisma: PrismaService) {}
 
   getLiveness(): { status: 'ok' } {
@@ -20,28 +40,15 @@ export class HealthService {
     return this.getLiveness();
   }
 
-  async getReadiness(): Promise<HealthStatus> {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      await Promise.race([
-        this.prisma.$queryRaw`SELECT 1`,
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('Database health check timed out')),
-            HEALTH_DATABASE_TIMEOUT_MS,
-          );
-        }),
-      ]);
-
-      return { status: 'ok', database: 'ok' };
-    } catch {
-      return { status: 'unavailable', database: 'unavailable' };
-    } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
+  getReadiness(): Promise<HealthStatus> {
+    if (
+      this.cachedReadiness &&
+      this.cachedReadiness.expiresAt > Date.now()
+    ) {
+      return Promise.resolve(this.cachedReadiness.result);
     }
+
+    return (this.inFlightProbe ?? this.startProbe()).response;
   }
 
   async checkReadiness(): Promise<HealthStatus> {
@@ -51,5 +58,47 @@ export class HealthService {
   async isDatabaseHealthy(): Promise<boolean> {
     const readiness = await this.getReadiness();
     return readiness.status === 'ok';
+  }
+
+  private startProbe(): ReadinessProbe {
+    const probe: ReadinessProbe = {
+      response: Promise.resolve(UNHEALTHY),
+      timedOut: false,
+    };
+    const query = Promise.resolve()
+      .then(() => this.prisma.$queryRaw`SELECT 1`)
+      .then(
+        () => HEALTHY,
+        () => UNHEALTHY,
+      );
+
+    probe.response = new Promise<HealthStatus>((resolve) => {
+      const timeout = setTimeout(() => {
+        probe.timedOut = true;
+        this.cacheReadiness(UNHEALTHY);
+        resolve(UNHEALTHY);
+      }, HEALTH_DATABASE_TIMEOUT_MS);
+
+      void query.then((result) => {
+        clearTimeout(timeout);
+        if (!probe.timedOut) {
+          this.cacheReadiness(result);
+        }
+        if (this.inFlightProbe === probe) {
+          this.inFlightProbe = undefined;
+        }
+        resolve(result);
+      });
+    });
+
+    this.inFlightProbe = probe;
+    return probe;
+  }
+
+  private cacheReadiness(result: HealthStatus): void {
+    this.cachedReadiness = {
+      result,
+      expiresAt: Date.now() + HEALTH_CACHE_TTL_MS,
+    };
   }
 }

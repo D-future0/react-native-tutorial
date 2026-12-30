@@ -1,0 +1,71 @@
+import { Test } from '@nestjs/testing';
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import type { App } from 'supertest/types.js';
+import { HealthController } from './health.controller.js';
+import { HealthService } from './health.service.js';
+
+describe('Health HTTP endpoints', () => {
+  let app: INestApplication<App>;
+  const healthService = {
+    getLiveness: vi.fn(),
+    checkReadiness: vi.fn(),
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    healthService.getLiveness.mockReturnValue({ status: 'ok' });
+    healthService.checkReadiness.mockResolvedValue({
+      status: 'ok',
+      database: 'ok',
+    });
+
+    const module = await Test.createTestingModule({
+      controllers: [HealthController],
+      providers: [
+        {
+          provide: HealthService,
+          useValue: healthService,
+        },
+      ],
+    }).compile();
+
+    app = module.createNestApplication();
+    await app.init();
+  });
+
+  afterEach(async () => {
+    if (app) {
+      await app.close();
+    }
+  });
+
+  it('allows unauthenticated liveness requests with HTTP 200', async () => {
+    await request(app.getHttpServer())
+      .get('/health/live')
+      .expect(200)
+      .expect({ status: 'ok' });
+  });
+
+  it('allows unauthenticated ready requests with HTTP 200 when healthy', async () => {
+    await request(app.getHttpServer())
+      .get('/health/ready')
+      .expect(200)
+      .expect({ status: 'ok', database: 'ok' });
+  });
+
+  it('returns HTTP 503 when readiness is unavailable', async () => {
+    healthService.checkReadiness.mockResolvedValue({
+      status: 'unavailable',
+      database: 'unavailable',
+    });
+
+    await request(app.getHttpServer())
+      .get('/health/ready')
+      .expect(503)
+      .expect({
+        status: 'unavailable',
+        database: 'unavailable',
+      });
+  });
+});

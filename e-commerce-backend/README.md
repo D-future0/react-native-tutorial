@@ -39,7 +39,8 @@ In PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
 Configure `.env` before starting the server:
 
 - `DATABASE_URL`: PostgreSQL connection string used by the app. For Neon, use
-  the pooled connection URL.
+  the pooled connection URL. Prisma bounds connection and pool waits to 5
+  seconds and database socket waits to 10 seconds; shorter URL values are kept.
 - `DIRECT_URL`: direct PostgreSQL connection string used by Prisma migrations.
 - `JWT_SECRET`: a private random secret of at least 32 characters. Keep `.env`
   out of version control and configure a separate secret in production.
