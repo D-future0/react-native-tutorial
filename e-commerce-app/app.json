@@ -102,8 +102,7 @@
       ],
       "expo-background-task",
       "expo-font",
-      "expo-status-bar",
-      "expo-build-properties"
+      "expo-status-bar"
     ],
     "extra": {
       "router": {
