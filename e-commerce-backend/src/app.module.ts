@@ -10,7 +10,7 @@ import { StaffGuard } from './auth/staff.guard.js';
 import { ProductsController } from './products/products.controller.js';
 import { OrdersController } from './orders/orders.controller.js';
 import { OrdersService } from './orders/orders.service.js';
-import { PrismaService } from './prisma/prisma.service.js';
+import { PrismaModule } from './prisma/prisma.module.js';
 import { ProductsService } from './products/products.service.js';
 import { UsersController } from './users/users.controller.js';
 import { AvatarService } from './users/avatar.service.js';
@@ -25,6 +25,7 @@ import { HealthModule } from './health/health.module.js';
 
 @Module({
   imports: [
+    PrismaModule,
     HealthModule,
     ConfigModule.forRoot({
       isGlobal: true,
@@ -62,13 +63,11 @@ import { HealthModule } from './health/health.module.js';
     JwtAuthGuard,
     StaffGuard,
     OrdersService,
-    PrismaService,
     ProductsService,
     AvatarService,
     NotificationsService,
     ExpoPushClient,
     NotificationDeliveryService,
   ],
-  exports: [PrismaService],
 })
 export class AppModule {}
