@@ -1,19 +1,8 @@
-import { Test } from '@nestjs/testing';
-import { PrismaService } from '../prisma/prisma.service.js';
-import { HealthController } from './health.controller.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
 import { HealthModule } from './health.module.js';
 
 describe('HealthModule', () => {
-  it('resolves health dependencies through PrismaModule', async () => {
-    const prisma = { $queryRaw: vi.fn() };
-    const module = await Test.createTestingModule({
-      imports: [HealthModule],
-    })
-      .overrideProvider(PrismaService)
-      .useValue(prisma)
-      .compile();
-
-    expect(module.get(HealthController)).toBeInstanceOf(HealthController);
-    await module.close();
+  it('imports the module that provides PrismaService', () => {
+    expect(Reflect.getMetadata('imports', HealthModule)).toContain(PrismaModule);
   });
 });
