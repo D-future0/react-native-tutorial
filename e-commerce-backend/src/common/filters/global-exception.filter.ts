@@ -41,30 +41,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       this.logger.warn(metadata, 'HTTP request rejected');
     }
 
-    if (exception instanceof HttpException && statusCode < HttpStatus.INTERNAL_SERVER_ERROR) {
+    if (exception instanceof HttpException) {
       const body = exception.getResponse();
       response
         .status(statusCode)
         .json(typeof body === 'string' ? { statusCode, message: body } : body);
       return;
-    }
-
-    if (exception instanceof HttpException && statusCode === HttpStatus.SERVICE_UNAVAILABLE) {
-      const body = exception.getResponse();
-      if (
-        typeof body === 'object' &&
-        body !== null &&
-        'status' in body &&
-        body.status === 'unavailable' &&
-        'database' in body &&
-        body.database === 'unavailable'
-      ) {
-        response.status(statusCode).json({
-          status: 'unavailable',
-          database: 'unavailable',
-        });
-        return;
-      }
     }
 
     response.status(statusCode).json({

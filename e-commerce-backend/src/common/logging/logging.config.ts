@@ -3,27 +3,96 @@ import type { Request, Response } from 'express';
 import type { Params } from 'nestjs-pino';
 
 type RequestWithId = Request & { id: string };
-
-export function serializeRequest(request: {
+type RequestLogData = {
   id: string;
   method: string;
-}): { requestId: string; method: string } {
+  route?: { path?: string | string[] };
+};
+
+export function serializeRequest(
+  request: Pick<RequestLogData, 'id' | 'method'>,
+): { requestId: string; method: string } {
   return { requestId: request.id, method: request.method };
 }
 
-export function serializeResponse(response: {
-  statusCode: number;
-}): { statusCode: number } {
-  return { statusCode: response.statusCode };
+function getRouteTemplate(request: Pick<RequestLogData, 'route'>): string {
+  const path = request.route?.path;
+  return Array.isArray(path) ? path.join('|') : (path ?? 'unmatched');
 }
 
-export function createLoggingConfig(): Params<RequestWithId, Response> {
+export function serializeResponse(
+  response: {
+    statusCode: number;
+  },
+  responseTime?: number,
+): { statusCode: number; responseTime?: number } {
+  return {
+    statusCode: response.statusCode,
+    ...(responseTime === undefined ? {} : { responseTime }),
+  };
+}
+
+export function classifyHttpLogLevel(
+  request: { route?: { path?: string | string[] } },
+  response: { statusCode: number },
+  error?: Error,
+): 'silent' | 'error' | 'warn' | 'info' {
+  const paths = Array.isArray(request.route?.path)
+    ? request.route.path
+    : [request.route?.path];
+  const successfulHealthCheck =
+    !error &&
+    response.statusCode < 400 &&
+    paths.some((path) => path === '/health' || path?.startsWith('/health/'));
+
+  if (successfulHealthCheck) {
+    return 'silent';
+  }
+  if (error || response.statusCode >= 500) {
+    return 'error';
+  }
+  if (response.statusCode >= 400) {
+    return 'warn';
+  }
+  return 'info';
+}
+
+export function serializeRequestCompletion(
+  request: RequestLogData,
+  response: Parameters<typeof serializeResponse>[0],
+  completion: { responseTime?: number },
+) {
+  return {
+    ...serializeRequest(request),
+    routeTemplate: getRouteTemplate(request),
+    ...serializeResponse(response, completion.responseTime),
+  };
+}
+
+export function createLoggingConfig(
+  environment = process.env.NODE_ENV,
+): Params<RequestWithId, Response> {
+  const usePrettyOutput =
+    environment === 'development' || environment === undefined;
+
   return {
     pinoHttp: {
       level: 'info',
+      ...(usePrettyOutput
+        ? {
+            transport: {
+              target: 'pino-pretty',
+              options: {
+                colorize: true,
+                singleLine: true,
+                translateTime: 'SYS:standard',
+              },
+            },
+          }
+        : {}),
       genReqId: (_request, response) => {
         const requestId = randomUUID();
-        response.setHeader('X-Request-Id', requestId);
+        response.setHeader('X-Request-ID', requestId);
         return requestId;
       },
       serializers: {
@@ -55,22 +124,12 @@ export function createLoggingConfig(): Params<RequestWithId, Response> {
         ],
         remove: true,
       },
-      customLogLevel: (_request, response, error) => {
-        if (error || response.statusCode >= 500) {
-          return 'error';
-        }
-        if (response.statusCode >= 400) {
-          return 'warn';
-        }
-        return 'info';
-      },
-      customSuccessObject: (request, response) => ({
-        ...serializeRequest(request),
-        ...serializeResponse(response),
+      customLogLevel: classifyHttpLogLevel,
+      customSuccessObject: (request, response, completion) => ({
+        ...serializeRequestCompletion(request, response, completion),
       }),
-      customErrorObject: (request, response) => ({
-        ...serializeRequest(request),
-        ...serializeResponse(response),
+      customErrorObject: (request, response, _error, completion) => ({
+        ...serializeRequestCompletion(request, response, completion),
       }),
       customSuccessMessage: () => 'HTTP request completed',
       customErrorMessage: () => 'HTTP request failed',

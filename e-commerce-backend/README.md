@@ -82,10 +82,12 @@ pnpm run start:prod
 ## Logging
 
 The API uses structured Pino logs. Each response includes a server-generated
-`X-Request-Id`; HTTP log entries contain only that ID, the method, and status
-code. Request URLs, headers, bodies, exception messages, and stack traces are
-not logged. Service error logs use fixed operation names and safe status/error
-codes.
+`X-Request-ID`. Request-completion logs contain the request ID, method,
+matched route template, status code, and response duration; successful health
+checks are omitted. Development uses readable pretty output and production
+uses structured JSON. Raw URLs, headers, bodies, exception messages, and stack
+traces are not logged. Service error logs use fixed operation names and safe
+status/error codes.
 
 ## API
 

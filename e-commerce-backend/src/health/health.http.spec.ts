@@ -43,12 +43,20 @@ describe('Health HTTP endpoints', () => {
     }
   });
 
-  it('allows unauthenticated liveness requests with HTTP 200', async () => {
-    await request(app.getHttpServer())
+  it('returns a unique server request ID for unauthenticated liveness requests', async () => {
+    const firstResponse = await request(app.getHttpServer())
       .get('/health/live')
       .expect(200)
       .expect('x-request-id', /^[\da-f-]{36}$/i)
       .expect({ status: 'ok' });
+    const secondResponse = await request(app.getHttpServer())
+      .get('/health/live')
+      .expect(200)
+      .expect('x-request-id', /^[\da-f-]{36}$/i);
+
+    expect(firstResponse.headers['x-request-id']).not.toBe(
+      secondResponse.headers['x-request-id'],
+    );
   });
 
   it('allows unauthenticated ready requests with HTTP 200 when healthy', async () => {
