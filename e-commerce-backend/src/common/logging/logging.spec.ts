@@ -79,6 +79,18 @@ describe('safe logging metadata', () => {
     ).toBe('error');
     expect(
       classifyHttpLogLevel(
+        { route: { path: '/metrics' } },
+        { statusCode: 200 },
+      ),
+    ).toBe('silent');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/metrics' } },
+        { statusCode: 401 },
+      ),
+    ).toBe('silent');
+    expect(
+      classifyHttpLogLevel(
         { route: { path: '/orders/:id' } },
         { statusCode: 400 },
       ),

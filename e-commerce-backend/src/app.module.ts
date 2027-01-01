@@ -23,6 +23,8 @@ import { NotificationsService } from './notifications/notifications.service.js';
 import { ExpoPushClient } from './notifications/expo-push-client.js';
 import { NotificationDeliveryService } from './notifications/notification-delivery.service.js';
 import { HealthModule } from './health/health.module.js';
+import { MetricsModule } from './metrics/metrics.module.js';
+import { validateMetricsConfiguration } from './metrics/metrics-auth.guard.js';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter.js';
 import { LoggingModule } from './common/logging/logging.module.js';
 
@@ -31,9 +33,14 @@ import { LoggingModule } from './common/logging/logging.module.js';
     LoggingModule,
     PrismaModule,
     HealthModule,
+    MetricsModule,
     ConfigModule.forRoot({
       isGlobal: true,
       validate: (env: Record<string, unknown>) => {
+        validateMetricsConfiguration(
+          env.METRICS_ENABLED,
+          env.METRICS_AUTH_TOKEN,
+        );
         const secret = env.JWT_SECRET;
         if (typeof secret !== 'string' || secret.length < 32) {
           throw new Error(

@@ -46,7 +46,21 @@ export function classifyHttpLogLevel(
     response.statusCode < 400 &&
     paths.some((path) => path === '/health' || path?.startsWith('/health/'));
 
+  const successfulMetricsScrape =
+    !error &&
+    response.statusCode < 400 &&
+    paths.some((path) => path === '/metrics' || path?.startsWith('/metrics/'));
+
   if (successfulHealthCheck) {
+    return 'silent';
+  }
+  if (successfulMetricsScrape) {
+    return 'silent';
+  }
+  const metricsAuthenticationFailure =
+    response.statusCode === 401 &&
+    paths.some((path) => path === '/metrics' || path?.startsWith('/metrics/'));
+  if (metricsAuthenticationFailure) {
     return 'silent';
   }
   if (error || response.statusCode >= 500) {
