@@ -73,10 +73,17 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       userId,
       operationId,
     );
-    const heartbeat = this.startAvatarOperationHeartbeat(userId, operationId);
+    const heartbeat = this.startAvatarOperationHeartbeat(
+      userId,
+      operationId,
+    );
     let uploaded: UploadApiResponse;
     try {
-      uploaded = await this.uploadToCloudinary(storage, file.buffer, publicId);
+      uploaded = await this.uploadToCloudinary(
+        storage,
+        file.buffer,
+        publicId,
+      );
     } catch (error) {
       clearInterval(heartbeat);
       await this.failAvatarUpload(userId, operationId, publicId, error);
@@ -125,12 +132,7 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
         return true;
       });
     } catch (error) {
-      await this.failAvatarUpload(
-        userId,
-        operationId,
-        uploaded.public_id,
-        error,
-      );
+      await this.failAvatarUpload(userId, operationId, uploaded.public_id, error);
       throw error;
     }
 
@@ -146,7 +148,9 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     return { url: uploaded.secure_url, publicId: uploaded.public_id };
   }
 
-  async deleteProfileImage(userId: string): Promise<{ deleted: boolean }> {
+  async deleteProfileImage(
+    userId: string,
+  ): Promise<{ deleted: boolean }> {
     const operationId = randomUUID();
     const previousPublicId = await this.prisma.$transaction(
       async (transaction) => {
@@ -185,14 +189,21 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (user.avatarPublicId) {
-          await this.enqueueCleanup(transaction, userId, user.avatarPublicId);
+          await this.enqueueCleanup(
+            transaction,
+            userId,
+            user.avatarPublicId,
+          );
         }
         return user.avatarPublicId;
       },
     );
 
     if (previousPublicId) {
-      const heartbeat = this.startAvatarOperationHeartbeat(userId, operationId);
+      const heartbeat = this.startAvatarOperationHeartbeat(
+        userId,
+        operationId,
+      );
       try {
         await this.deleteClaimedAsset(userId, previousPublicId, operationId);
       } finally {
@@ -212,9 +223,7 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       file.size > MAX_AVATAR_SIZE_BYTES ||
       file.buffer.length !== file.size
     ) {
-      throw new BadRequestException(
-        'A valid profile image up to 5 MB is required.',
-      );
+      throw new BadRequestException('A valid profile image up to 5 MB is required.');
     }
 
     if (
@@ -492,12 +501,7 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     return transaction.avatarAssetCleanup.upsert({
       where: { publicId },
       create: { userId, publicId },
-      update: {
-        userId,
-        attempts: 0,
-        nextAttemptAt: new Date(),
-        lastError: null,
-      },
+      update: { userId, attempts: 0, nextAttemptAt: new Date(), lastError: null },
     });
   }
 

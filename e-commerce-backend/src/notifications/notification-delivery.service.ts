@@ -68,8 +68,7 @@ export class NotificationDeliveryService
 {
   private readonly logger = new Logger(NotificationDeliveryService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
-  private registrationCleanupTimer: ReturnType<typeof setInterval> | null =
-    null;
+  private registrationCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private processing = false;
 
   constructor(
@@ -121,7 +120,9 @@ export class NotificationDeliveryService
     }
   }
 
-  async cleanupStaleDeviceRegistrations(now = new Date()): Promise<number> {
+  async cleanupStaleDeviceRegistrations(
+    now = new Date(),
+  ): Promise<number> {
     const staleBefore = new Date(now.getTime() - STALE_REGISTRATION_AGE_MS);
     const candidates = await this.prisma.devicePushToken.findMany({
       where: { lastSeenAt: { lt: staleBefore } },

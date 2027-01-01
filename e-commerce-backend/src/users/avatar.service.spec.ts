@@ -1,4 +1,8 @@
-import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Logger,
+} from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { ConfigService } from '@nestjs/config';
@@ -102,16 +106,16 @@ function createService(initialAvatarId: string | null = 'old-avatar') {
         'avatarOperationHeartbeatAt',
       )
     ) {
-      avatarOperationHeartbeatAt = args.data.avatarOperationHeartbeatAt ?? null;
+      avatarOperationHeartbeatAt =
+        args.data.avatarOperationHeartbeatAt ?? null;
     }
     return { count: 1 };
   };
   const updateMany = vi.fn(updateManyHandler);
-  const findFirst = vi
-    .fn()
-    .mockImplementation(async (args: { where: { avatarPublicId: string } }) =>
+  const findFirst = vi.fn().mockImplementation(
+    async (args: { where: { avatarPublicId: string } }) =>
       avatarPublicId === args.where.avatarPublicId ? { id: 'user-1' } : null,
-    );
+  );
   const cleanupModel = {
     upsert: vi.fn().mockImplementation(
       async (args: {
@@ -138,31 +142,27 @@ function createService(initialAvatarId: string | null = 'old-avatar') {
         return job;
       },
     ),
-    deleteMany: vi
-      .fn()
-      .mockImplementation(async (args: { where: { publicId: string } }) => ({
+    deleteMany: vi.fn().mockImplementation(
+      async (args: { where: { publicId: string } }) => ({
         count: Number(cleanupJobs.delete(args.where.publicId)),
-      })),
-    findUnique: vi
-      .fn()
-      .mockImplementation(
-        async (args: { where: { publicId: string } }) =>
-          cleanupJobs.get(args.where.publicId) ?? null,
+      }),
+    ),
+    findUnique: vi.fn().mockImplementation(
+      async (args: { where: { publicId: string } }) =>
+        cleanupJobs.get(args.where.publicId) ?? null,
+    ),
+    findMany: vi.fn().mockImplementation(async () =>
+      [...cleanupJobs.values()].filter(
+        (job) => job.nextAttemptAt <= new Date(),
       ),
-    findMany: vi
-      .fn()
-      .mockImplementation(async () =>
-        [...cleanupJobs.values()].filter(
-          (job) => job.nextAttemptAt <= new Date(),
-        ),
-      ),
-    delete: vi
-      .fn()
-      .mockImplementation(async (args: { where: { publicId: string } }) => {
+    ),
+    delete: vi.fn().mockImplementation(
+      async (args: { where: { publicId: string } }) => {
         const job = cleanupJobs.get(args.where.publicId);
         cleanupJobs.delete(args.where.publicId);
         return job;
-      }),
+      },
+    ),
     update: vi.fn().mockImplementation(
       async (args: {
         where: { publicId: string };
@@ -236,14 +236,16 @@ describe('AvatarService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     cloudinaryMocks.destroy.mockResolvedValue({ result: 'ok' });
-    cloudinaryMocks.uploadStream.mockImplementation((_options, callback) => {
-      callback(null, uploadedImage);
-      return new Writable({
-        write(_chunk, _encoding, done) {
-          done();
-        },
-      });
-    });
+    cloudinaryMocks.uploadStream.mockImplementation(
+      (_options, callback) => {
+        callback(null, uploadedImage);
+        return new Writable({
+          write(_chunk, _encoding, done) {
+            done();
+          },
+        });
+      },
+    );
   });
 
   afterEach(() => {
@@ -278,8 +280,13 @@ describe('AvatarService', () => {
   });
 
   it('stores the JPEG, updates the profile, then cleans up the replaced image', async () => {
-    const { service, updateMany, cleanupJobs, transaction, isInTransaction } =
-      createService();
+    const {
+      service,
+      updateMany,
+      cleanupJobs,
+      transaction,
+      isInTransaction,
+    } = createService();
     cloudinaryMocks.uploadStream.mockImplementationOnce(
       (_options, callback) => {
         expect(isInTransaction()).toBe(false);
@@ -412,9 +419,9 @@ describe('AvatarService', () => {
       return updateManyHandler(args);
     });
 
-    await expect(service.uploadProfileImage('user-1', validFile)).rejects.toBe(
-      databaseError,
-    );
+    await expect(
+      service.uploadProfileImage('user-1', validFile),
+    ).rejects.toBe(databaseError);
 
     expect(cleanupJobs.has(uploadedImage.public_id)).toBe(true);
     expect(cloudinaryMocks.destroy).not.toHaveBeenCalled();
@@ -473,16 +480,21 @@ describe('AvatarService', () => {
   });
 
   it('clears the profile before cleaning up its stored image', async () => {
-    const { service, updateMany, cleanupJobs, transaction, isInTransaction } =
-      createService();
+    const {
+      service,
+      updateMany,
+      cleanupJobs,
+      transaction,
+      isInTransaction,
+    } = createService();
     cloudinaryMocks.destroy.mockImplementationOnce(async () => {
       expect(isInTransaction()).toBe(false);
       return { result: 'ok' };
     });
 
-    await expect(service.deleteProfileImage('user-1')).resolves.toEqual({
-      deleted: true,
-    });
+    await expect(
+      service.deleteProfileImage('user-1'),
+    ).resolves.toEqual({ deleted: true });
 
     expect(cloudinaryMocks.destroy).toHaveBeenCalledWith('old-avatar', {
       resource_type: 'image',
@@ -563,10 +575,10 @@ describe('AvatarService', () => {
     });
     service.onModuleDestroy();
 
-    expect(cloudinaryMocks.destroy).toHaveBeenCalledWith('orphaned-avatar', {
-      resource_type: 'image',
-      invalidate: true,
-    });
+    expect(cloudinaryMocks.destroy).toHaveBeenCalledWith(
+      'orphaned-avatar',
+      { resource_type: 'image', invalidate: true },
+    );
     expect(cleanupJobs.has('orphaned-avatar')).toBe(false);
   });
 });
