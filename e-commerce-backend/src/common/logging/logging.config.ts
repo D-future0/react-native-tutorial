@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { Params } from 'nestjs-pino';
+import type { DestinationStream } from 'pino';
 
 type RequestWithId = Request & { id: string };
 type RequestLogData = {
@@ -51,7 +52,7 @@ export function classifyHttpLogLevel(
   if (error || response.statusCode >= 500) {
     return 'error';
   }
-  if (response.statusCode >= 400) {
+  if (response.statusCode === 403 || response.statusCode === 429) {
     return 'warn';
   }
   return 'info';
@@ -71,68 +72,83 @@ export function serializeRequestCompletion(
 
 export function createLoggingConfig(
   environment = process.env.NODE_ENV,
+  destination?: DestinationStream,
 ): Params<RequestWithId, Response> {
   const usePrettyOutput =
     environment === 'development' || environment === undefined;
 
-  return {
-    pinoHttp: {
-      level: 'info',
-      ...(usePrettyOutput
-        ? {
-            transport: {
-              target: 'pino-pretty',
-              options: {
-                colorize: true,
-                singleLine: true,
-                translateTime: 'SYS:standard',
-              },
+  const httpOptions = {
+    level: 'info' as const,
+    ...(usePrettyOutput
+      ? {
+          transport: {
+            target: 'pino-pretty',
+            options: {
+              colorize: true,
+              singleLine: true,
+              translateTime: 'SYS:standard',
             },
-          }
-        : {}),
-      genReqId: (_request, response) => {
-        const requestId = randomUUID();
-        response.setHeader('X-Request-ID', requestId);
-        return requestId;
-      },
-      serializers: {
-        req: serializeRequest,
-        res: serializeResponse,
-        err: () => ({ type: 'request_error' }),
-      },
-      redact: {
-        paths: [
-          'req.headers',
-          'req.body',
-          'res.headers',
-          'res.body',
-          'err.message',
-          'err.stack',
-          'password',
-          'accessToken',
-          'refreshToken',
-          'authorization',
-          'cookie',
-          'deliveryAddress',
-          'email',
-          'expoPushToken',
-          'deviceRevocationSecret',
-          'DATABASE_URL',
-          'CLOUDINARY_API_KEY',
-          'CLOUDINARY_API_SECRET',
-          'FIREBASE_PRIVATE_KEY',
-        ],
-        remove: true,
-      },
-      customLogLevel: classifyHttpLogLevel,
-      customSuccessObject: (request, response, completion) => ({
-        ...serializeRequestCompletion(request, response, completion),
-      }),
-      customErrorObject: (request, response, _error, completion) => ({
-        ...serializeRequestCompletion(request, response, completion),
-      }),
-      customSuccessMessage: () => 'HTTP request completed',
-      customErrorMessage: () => 'HTTP request failed',
+          },
+        }
+      : {}),
+    genReqId: (_request: RequestWithId, response: Response) => {
+      const requestId = randomUUID();
+      response.setHeader('X-Request-ID', requestId);
+      return requestId;
     },
+    serializers: {
+      req: serializeRequest,
+      res: serializeResponse,
+      err: () => ({ type: 'request_error' }),
+    },
+    redact: {
+      paths: [
+        'req.headers',
+        'req.body',
+        'res.headers',
+        'res.body',
+        'err.message',
+        'err.stack',
+        'password',
+        'accessToken',
+        'refreshToken',
+        'authorization',
+        'cookie',
+        'deliveryAddress',
+        'email',
+        'expoPushToken',
+        'deviceRevocationSecret',
+        'DATABASE_URL',
+        'CLOUDINARY_API_KEY',
+        'CLOUDINARY_API_SECRET',
+        'FIREBASE_PRIVATE_KEY',
+      ],
+      remove: true,
+    },
+    customLogLevel: classifyHttpLogLevel,
+    customSuccessObject: (
+      request: RequestWithId,
+      response: Response,
+      completion: { responseTime: number },
+    ) => ({
+      ...serializeRequestCompletion(request, response, completion),
+    }),
+    customErrorObject: (
+      request: RequestWithId,
+      response: Response,
+      _error: Error,
+      completion: { responseTime: number },
+    ) => ({
+      ...serializeRequestCompletion(request, response, completion),
+    }),
+    customSuccessMessage: () => 'HTTP request completed',
+    customErrorMessage: () => 'HTTP request failed',
+  };
+  const pinoHttp: Params<RequestWithId, Response>['pinoHttp'] = destination
+    ? [httpOptions, destination]
+    : httpOptions;
+
+  return {
+    pinoHttp,
   };
 }

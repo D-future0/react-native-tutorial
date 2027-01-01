@@ -3,7 +3,6 @@ import {
   InternalServerErrorException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { PinoLogger } from 'nestjs-pino';
 import { GlobalExceptionFilter } from '../filters/global-exception.filter.js';
 import {
   classifyHttpLogLevel,
@@ -64,7 +63,7 @@ describe('safe logging metadata', () => {
     });
   });
 
-  it('selects safe log levels and suppresses only successful health checks', () => {
+  it('classifies status codes according to the HTTP logging policy', () => {
     expect(
       classifyHttpLogLevel(
         { route: { path: '/health/ready' } },
@@ -80,7 +79,37 @@ describe('safe logging metadata', () => {
     expect(
       classifyHttpLogLevel(
         { route: { path: '/orders/:id' } },
+        { statusCode: 400 },
+      ),
+    ).toBe('info');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
         { statusCode: 401 },
+      ),
+    ).toBe('info');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 403 },
+      ),
+    ).toBe('warn');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 404 },
+      ),
+    ).toBe('info');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 409 },
+      ),
+    ).toBe('info');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 429 },
       ),
     ).toBe('warn');
     expect(
@@ -89,6 +118,19 @@ describe('safe logging metadata', () => {
         { statusCode: 200 },
       ),
     ).toBe('info');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 503 },
+      ),
+    ).toBe('error');
+    expect(
+      classifyHttpLogLevel(
+        { route: { path: '/orders/:id' } },
+        { statusCode: 200 },
+        new Error('synthetic error'),
+      ),
+    ).toBe('error');
   });
 
   it('uses pretty output only in development', () => {
@@ -100,13 +142,8 @@ describe('safe logging metadata', () => {
     );
   });
 
-  it('logs allowlisted metadata for internal exceptions', () => {
-    const errorLogger = vi.fn();
-    const logger = {
-      error: errorLogger,
-      warn: vi.fn(),
-    } as unknown as PinoLogger;
-    const filter = new GlobalExceptionFilter(logger);
+  it('returns a generic 500 without exposing unhandled exception details', () => {
+    const filter = new GlobalExceptionFilter();
     const response = {
       headersSent: false,
       status: vi.fn().mockReturnThis(),
@@ -126,10 +163,6 @@ describe('safe logging metadata', () => {
 
     filter.catch(new Error('database://private-connection'), host);
 
-    expect(errorLogger).toHaveBeenCalledWith(
-      { requestId: 'request-id', method: 'POST', statusCode: 500 },
-      'HTTP request failed',
-    );
     expect(response.status).toHaveBeenCalledWith(500);
     expect(response.json).toHaveBeenCalledWith({
       statusCode: 500,
@@ -137,13 +170,8 @@ describe('safe logging metadata', () => {
     });
   });
 
-  it('does not log unhandled exception messages', () => {
-    const errorLogger = vi.fn();
-    const logger = {
-      error: errorLogger,
-      warn: vi.fn(),
-    } as unknown as PinoLogger;
-    const filter = new GlobalExceptionFilter(logger);
+  it('does not expose exception messages or credentials in 500 responses', () => {
+    const filter = new GlobalExceptionFilter();
     const response = {
       headersSent: false,
       status: vi.fn().mockReturnThis(),
@@ -161,10 +189,6 @@ describe('safe logging metadata', () => {
 
     filter.catch(new Error('password-secret and refresh-secret'), host);
 
-    expect(errorLogger).toHaveBeenCalledWith(
-      { requestId: 'request-id', method: 'POST', statusCode: 500 },
-      'HTTP request failed',
-    );
     expect(response.json).toHaveBeenCalledWith({
       statusCode: 500,
       message: 'Internal server error',
@@ -172,11 +196,7 @@ describe('safe logging metadata', () => {
   });
 
   it('preserves the safe database readiness response for HTTP 503', () => {
-    const logger = {
-      error: vi.fn(),
-      warn: vi.fn(),
-    } as unknown as PinoLogger;
-    const filter = new GlobalExceptionFilter(logger);
+    const filter = new GlobalExceptionFilter();
     const response = {
       headersSent: false,
       status: vi.fn().mockReturnThis(),
@@ -205,11 +225,7 @@ describe('safe logging metadata', () => {
   });
 
   it('preserves explicit HTTP exception response contracts', () => {
-    const logger = {
-      error: vi.fn(),
-      warn: vi.fn(),
-    } as unknown as PinoLogger;
-    const filter = new GlobalExceptionFilter(logger);
+    const filter = new GlobalExceptionFilter();
     const response = {
       headersSent: false,
       status: vi.fn().mockReturnThis(),

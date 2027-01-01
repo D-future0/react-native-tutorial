@@ -5,20 +5,12 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
-import type { Request, Response } from 'express';
-import { PinoLogger } from 'nestjs-pino';
-
-type RequestWithId = Pick<Request, 'method'> & {
-  id?: string;
-};
+import type { Response } from 'express';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
-  constructor(private readonly logger: PinoLogger) {}
-
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
-    const request = http.getRequest<RequestWithId>();
     const response = http.getResponse<Response>();
 
     if (response.headersSent) {
@@ -29,18 +21,6 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       exception instanceof HttpException
         ? exception.getStatus()
         : HttpStatus.INTERNAL_SERVER_ERROR;
-    const metadata = {
-      requestId: request.id,
-      method: request.method,
-      statusCode,
-    };
-
-    if (statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      this.logger.error(metadata, 'HTTP request failed');
-    } else {
-      this.logger.warn(metadata, 'HTTP request rejected');
-    }
-
     if (exception instanceof HttpException) {
       const body = exception.getResponse();
       response
