@@ -31,6 +31,31 @@ describe('MetricsService', () => {
     ).toBe(false);
   });
 
+  it('records HTTP counters, histogram observations, and in-flight requests', async () => {
+    const service = new MetricsService();
+    const labels = {
+      method: 'GET',
+      route: '/products/:id',
+      status_class: '2xx',
+      outcome: 'completed',
+    } as const;
+
+    service.incrementInFlight();
+    service.recordHttpRequest(labels, 0.075);
+    service.decrementInFlight();
+
+    const metrics = await service.getMetrics();
+    expect(metrics).toContain(
+      'shoppi_http_requests_total{method="GET",route="/products/:id",status_class="2xx",outcome="completed",service="shoppi-api"} 1',
+    );
+    expect(metrics).toMatch(
+      /shoppi_http_request_duration_seconds_bucket\{le="0\.1",service="shoppi-api",method="GET",route="\/products\/:id",status_class="2xx",outcome="completed"\} 1/,
+    );
+    expect(metrics).toContain(
+      'shoppi_http_requests_in_flight{service="shoppi-api"} 0',
+    );
+  });
+
   it('clears its registry when the module shuts down', async () => {
     const service = new MetricsService();
 

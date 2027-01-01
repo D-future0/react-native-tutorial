@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { Params } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
+import { getRouteTemplate } from '../http/route-template.js';
 
 type RequestWithId = Request & { id: string };
 type RequestLogData = {
@@ -14,11 +15,6 @@ export function serializeRequest(
   request: Pick<RequestLogData, 'id' | 'method'>,
 ): { requestId: string; method: string } {
   return { requestId: request.id, method: request.method };
-}
-
-function getRouteTemplate(request: Pick<RequestLogData, 'route'>): string {
-  const path = request.route?.path;
-  return Array.isArray(path) ? path.join('|') : (path ?? 'unmatched');
 }
 
 export function serializeResponse(
