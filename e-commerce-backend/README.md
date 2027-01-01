@@ -79,6 +79,14 @@ pnpm exec prisma migrate deploy
 pnpm run start:prod
 ```
 
+## Logging
+
+The API uses structured Pino logs. Each response includes a server-generated
+`X-Request-Id`; HTTP log entries contain only that ID, the method, and status
+code. Request URLs, headers, bodies, exception messages, and stack traces are
+not logged. Service error logs use fixed operation names and safe status/error
+codes.
+
 ## API
 
 ### Products

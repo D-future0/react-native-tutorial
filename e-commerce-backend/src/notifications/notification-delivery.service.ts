@@ -68,7 +68,8 @@ export class NotificationDeliveryService
 {
   private readonly logger = new Logger(NotificationDeliveryService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
-  private registrationCleanupTimer: ReturnType<typeof setInterval> | null = null;
+  private registrationCleanupTimer: ReturnType<typeof setInterval> | null =
+    null;
   private processing = false;
 
   constructor(
@@ -78,33 +79,33 @@ export class NotificationDeliveryService
 
   onModuleInit(): void {
     this.timer = setInterval(() => {
-      void this.processPendingNotifications().catch((error: unknown) => {
+      void this.processPendingNotifications().catch(() => {
         this.logger.error(
+          { operation: 'notification_delivery_queue' },
           'Could not process the notification delivery queue.',
-          error instanceof Error ? error.stack : undefined,
         );
       });
     }, WORKER_INTERVAL_MS);
     this.timer.unref?.();
     this.registrationCleanupTimer = setInterval(() => {
-      void this.cleanupStaleDeviceRegistrations().catch((error: unknown) => {
+      void this.cleanupStaleDeviceRegistrations().catch(() => {
         this.logger.error(
+          { operation: 'push_registration_cleanup' },
           'Could not clean up stale push-device registrations.',
-          error instanceof Error ? error.stack : undefined,
         );
       });
     }, REGISTRATION_CLEANUP_INTERVAL_MS);
     this.registrationCleanupTimer.unref?.();
-    void this.processPendingNotifications().catch((error: unknown) => {
+    void this.processPendingNotifications().catch(() => {
       this.logger.error(
+        { operation: 'notification_delivery_queue' },
         'Could not process the notification delivery queue.',
-        error instanceof Error ? error.stack : undefined,
       );
     });
-    void this.cleanupStaleDeviceRegistrations().catch((error: unknown) => {
+    void this.cleanupStaleDeviceRegistrations().catch(() => {
       this.logger.error(
+        { operation: 'push_registration_cleanup' },
         'Could not clean up stale push-device registrations.',
-        error instanceof Error ? error.stack : undefined,
       );
     });
   }
@@ -120,9 +121,7 @@ export class NotificationDeliveryService
     }
   }
 
-  async cleanupStaleDeviceRegistrations(
-    now = new Date(),
-  ): Promise<number> {
+  async cleanupStaleDeviceRegistrations(now = new Date()): Promise<number> {
     const staleBefore = new Date(now.getTime() - STALE_REGISTRATION_AGE_MS);
     const candidates = await this.prisma.devicePushToken.findMany({
       where: { lastSeenAt: { lt: staleBefore } },
@@ -240,7 +239,12 @@ export class NotificationDeliveryService
           },
         });
         this.logger.error(
-          `Could not fan out notification event ${event.id} (${safeErrorCode(error)}).`,
+          {
+            operation: 'notification_event_fanout',
+            eventId: event.id,
+            errorCode: safeErrorCode(error),
+          },
+          'Could not fan out notification event.',
         );
       }
     }

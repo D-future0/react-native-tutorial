@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
+import { LoggerModule } from 'nestjs-pino';
+import { createLoggingConfig } from '../common/logging/logging.config.js';
 import { HealthController } from './health.controller.js';
 import { HealthService } from './health.service.js';
 
@@ -21,6 +23,7 @@ describe('Health HTTP endpoints', () => {
     });
 
     const module = await Test.createTestingModule({
+      imports: [LoggerModule.forRoot(createLoggingConfig())],
       controllers: [HealthController],
       providers: [
         {
@@ -44,6 +47,7 @@ describe('Health HTTP endpoints', () => {
     await request(app.getHttpServer())
       .get('/health/live')
       .expect(200)
+      .expect('x-request-id', /^[\da-f-]{36}$/i)
       .expect({ status: 'ok' });
   });
 
@@ -60,12 +64,9 @@ describe('Health HTTP endpoints', () => {
       database: 'unavailable',
     });
 
-    await request(app.getHttpServer())
-      .get('/health/ready')
-      .expect(503)
-      .expect({
-        status: 'unavailable',
-        database: 'unavailable',
-      });
+    await request(app.getHttpServer()).get('/health/ready').expect(503).expect({
+      status: 'unavailable',
+      database: 'unavailable',
+    });
   });
 });

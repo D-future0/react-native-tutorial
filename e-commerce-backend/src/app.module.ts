@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { AppController } from './app.controller.js';
@@ -22,9 +23,12 @@ import { NotificationsService } from './notifications/notifications.service.js';
 import { ExpoPushClient } from './notifications/expo-push-client.js';
 import { NotificationDeliveryService } from './notifications/notification-delivery.service.js';
 import { HealthModule } from './health/health.module.js';
+import { GlobalExceptionFilter } from './common/filters/global-exception.filter.js';
+import { LoggingModule } from './common/logging/logging.module.js';
 
 @Module({
   imports: [
+    LoggingModule,
     PrismaModule,
     HealthModule,
     ConfigModule.forRoot({
@@ -68,6 +72,10 @@ import { HealthModule } from './health/health.module.js';
     NotificationsService,
     ExpoPushClient,
     NotificationDeliveryService,
+    {
+      provide: APP_FILTER,
+      useClass: GlobalExceptionFilter,
+    },
   ],
 })
 export class AppModule {}

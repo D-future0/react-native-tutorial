@@ -73,17 +73,10 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       userId,
       operationId,
     );
-    const heartbeat = this.startAvatarOperationHeartbeat(
-      userId,
-      operationId,
-    );
+    const heartbeat = this.startAvatarOperationHeartbeat(userId, operationId);
     let uploaded: UploadApiResponse;
     try {
-      uploaded = await this.uploadToCloudinary(
-        storage,
-        file.buffer,
-        publicId,
-      );
+      uploaded = await this.uploadToCloudinary(storage, file.buffer, publicId);
     } catch (error) {
       clearInterval(heartbeat);
       await this.failAvatarUpload(userId, operationId, publicId, error);
@@ -132,7 +125,12 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
         return true;
       });
     } catch (error) {
-      await this.failAvatarUpload(userId, operationId, uploaded.public_id, error);
+      await this.failAvatarUpload(
+        userId,
+        operationId,
+        uploaded.public_id,
+        error,
+      );
       throw error;
     }
 
@@ -148,9 +146,7 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     return { url: uploaded.secure_url, publicId: uploaded.public_id };
   }
 
-  async deleteProfileImage(
-    userId: string,
-  ): Promise<{ deleted: boolean }> {
+  async deleteProfileImage(userId: string): Promise<{ deleted: boolean }> {
     const operationId = randomUUID();
     const previousPublicId = await this.prisma.$transaction(
       async (transaction) => {
@@ -189,21 +185,14 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
         }
 
         if (user.avatarPublicId) {
-          await this.enqueueCleanup(
-            transaction,
-            userId,
-            user.avatarPublicId,
-          );
+          await this.enqueueCleanup(transaction, userId, user.avatarPublicId);
         }
         return user.avatarPublicId;
       },
     );
 
     if (previousPublicId) {
-      const heartbeat = this.startAvatarOperationHeartbeat(
-        userId,
-        operationId,
-      );
+      const heartbeat = this.startAvatarOperationHeartbeat(userId, operationId);
       try {
         await this.deleteClaimedAsset(userId, previousPublicId, operationId);
       } finally {
@@ -223,7 +212,9 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       file.size > MAX_AVATAR_SIZE_BYTES ||
       file.buffer.length !== file.size
     ) {
-      throw new BadRequestException('A valid profile image up to 5 MB is required.');
+      throw new BadRequestException(
+        'A valid profile image up to 5 MB is required.',
+      );
     }
 
     if (
@@ -368,10 +359,10 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
             data: { avatarOperationHeartbeatAt: new Date() },
           });
         })
-        .catch((error: unknown) => {
+        .catch(() => {
           this.logger.error(
+            { operation: 'avatar_lease_renewal' },
             'Could not renew the avatar operation lease.',
-            error instanceof Error ? error.stack : undefined,
           );
         });
     }, AVATAR_OPERATION_HEARTBEAT_MS);
@@ -397,8 +388,8 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (cleanupError) {
       this.logger.error(
+        { operation: 'avatar_cleanup_enqueue' },
         'Could not record an avatar asset for cleanup.',
-        cleanupError instanceof Error ? cleanupError.stack : undefined,
       );
       throw new AggregateError(
         [error, cleanupError],
@@ -501,7 +492,12 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
     return transaction.avatarAssetCleanup.upsert({
       where: { publicId },
       create: { userId, publicId },
-      update: { userId, attempts: 0, nextAttemptAt: new Date(), lastError: null },
+      update: {
+        userId,
+        attempts: 0,
+        nextAttemptAt: new Date(),
+        lastError: null,
+      },
     });
   }
 
@@ -520,10 +516,10 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       for (const job of jobs) {
         await this.processCleanupSafely(job.userId, job.publicId);
       }
-    } catch (error) {
+    } catch {
       this.logger.error(
+        { operation: 'avatar_cleanup_queue' },
         'Could not process the avatar cleanup queue.',
-        error instanceof Error ? error.stack : undefined,
       );
     } finally {
       this.cleanupRunning = false;
@@ -536,10 +532,10 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     try {
       await this.processCleanup(userId, publicId);
-    } catch (error) {
+    } catch {
       this.logger.error(
+        { operation: 'avatar_cleanup_job' },
         'Could not process an avatar cleanup job.',
-        error instanceof Error ? error.stack : undefined,
       );
     }
   }
@@ -638,11 +634,12 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
         (error, result) => {
           if (error) {
             const statusCode = getCloudinaryStatusCode(error);
-            const providerMessage = this.sanitizeCloudinaryMessage(
-              error.message,
-            );
             this.logger.error(
-              `Cloudinary upload failed${statusCode ? ` (HTTP ${statusCode})` : ''}: ${providerMessage}`,
+              {
+                operation: 'cloudinary_upload',
+                ...(statusCode ? { statusCode } : {}),
+              },
+              'Cloudinary upload failed.',
             );
             reject(
               new InternalServerErrorException(
@@ -665,32 +662,6 @@ export class AvatarService implements OnModuleInit, OnModuleDestroy {
       );
       Readable.from([buffer]).pipe(uploadStream);
     });
-  }
-
-  private sanitizeCloudinaryMessage(message: string): string {
-    let sanitized = message;
-    for (const key of [
-      'CLOUDINARY_API_KEY',
-      'CLOUDINARY_API_SECRET',
-    ] as const) {
-      const credential = this.config.get<string>(key);
-      if (!credential) {
-        continue;
-      }
-      for (const value of [credential, encodeURIComponent(credential)]) {
-        sanitized = sanitized.split(value).join('[REDACTED]');
-      }
-    }
-
-    return (
-      sanitized
-        .replace(/https?:\/\/\S+/gi, '[URL REDACTED]')
-        .replace(
-          /\b(api_key|api_secret|signature|token|authorization)\s*[:=]\s*[^,\s]+/gi,
-          '$1=[REDACTED]',
-        )
-        .slice(0, 300) || 'No provider message'
-    );
   }
 }
 
