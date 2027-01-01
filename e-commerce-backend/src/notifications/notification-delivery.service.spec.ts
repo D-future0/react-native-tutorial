@@ -235,7 +235,7 @@ describe('NotificationDeliveryService', () => {
     });
   });
 
-  it('records Expo tickets for receipt polling', async () => {
+  it('processes legacy pending deliveries without correlation metadata', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const { service, send, notificationDelivery } = createService({
       pendingDeliveries: [delivery],
@@ -243,6 +243,8 @@ describe('NotificationDeliveryService', () => {
 
     await service.processPendingNotifications();
     expect(send).toHaveBeenCalledOnce();
+    expect(delivery.notificationOutbox.correlationId).toBeNull();
+    expect(delivery.notificationOutbox.originRequestId).toBeNull();
 
     expect(notificationDelivery.update).toHaveBeenCalledWith(
       expect.objectContaining({

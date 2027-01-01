@@ -15,11 +15,13 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { App } from 'supertest/types.js';
-import { PinoLogger, LoggerModule } from 'nestjs-pino';
+import { Logger, LoggerModule, PinoLogger } from 'nestjs-pino';
 import request from 'supertest';
 import { GlobalExceptionFilter } from '../filters/global-exception.filter.js';
 import { HealthController } from '../../health/health.controller.js';
 import { HealthService } from '../../health/health.service.js';
+import { OrdersService } from '../../orders/orders.service.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import { createLoggingConfig } from './logging.config.js';
 
 const forgedRequestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -28,6 +30,10 @@ const bearerToken = 'synthetic-access-token-DO-NOT-LOG';
 const refreshToken = 'synthetic-refresh-token-DO-NOT-LOG';
 const cookieSecret = 'synthetic-cookie-DO-NOT-LOG';
 const querySecret = 'synthetic-query-secret-DO-NOT-LOG';
+const checkoutPersistence: {
+  idempotency: Record<string, unknown> | null;
+  outbox: Record<string, unknown> | null;
+} = { idempotency: null, outbox: null };
 
 function createDeferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -107,6 +113,80 @@ class LoggingTestController {
   }
 }
 
+function createCheckoutPrismaStub(): PrismaService {
+  const transaction = {
+    orderIdempotency: {
+      findUnique: async () => null,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        checkoutPersistence.idempotency = data;
+        return data;
+      },
+      update: async () => ({}),
+    },
+    product: {
+      findMany: async () => [
+        {
+          id: 'product-log',
+          name: 'Synthetic test product',
+          priceCents: 1250,
+          stockQuantity: 1,
+          imageUrl: 'https://example.test/product.jpg',
+        },
+      ],
+      updateMany: async () => ({ count: 1 }),
+    },
+    order: {
+      create: async ({
+        data,
+      }: {
+        data: {
+          items: string;
+          totalCents: number;
+          deliveryAddress: string;
+          userId: string;
+        };
+      }) => ({
+        id: 'order-log-1',
+        status: 'confirmed' as const,
+        createdAt: new Date(),
+        ...data,
+      }),
+    },
+    notificationOutbox: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        checkoutPersistence.outbox = data;
+        return { id: 'outbox-log-1' };
+      },
+    },
+    notification: { create: async () => ({}) },
+  };
+  return {
+    $transaction: (
+      callback: (tx: typeof transaction) => Promise<unknown>,
+    ) => callback(transaction),
+  } as unknown as PrismaService;
+}
+
+@Controller()
+class CheckoutCorrelationTestController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Post('checkout-correlation')
+  async create(@Req() request: Request): Promise<{ id: string }> {
+    const order = await this.ordersService.create(
+      {
+        items: [{ productId: 'product-log', quantity: 1 }],
+        expectedTotalCents: 1250,
+        deliveryAddress: 'synthetic-private-delivery-address',
+      },
+      'user-log',
+      'synthetic-idempotency-key',
+      typeof request.id === 'string' ? request.id : undefined,
+    );
+    return { id: order.id };
+  }
+}
+
 describe('Pino HTTP log pipeline', () => {
   let app: INestApplication<App>;
   let logStream: CapturedLogStream;
@@ -128,8 +208,17 @@ describe('Pino HTTP log pipeline', () => {
     const loggingConfig = createLoggingConfig('test', logStream);
     const module = await Test.createTestingModule({
       imports: [LoggerModule.forRoot(loggingConfig)],
-      controllers: [LoggingTestController, HealthController],
+      controllers: [
+        LoggingTestController,
+        HealthController,
+        CheckoutCorrelationTestController,
+      ],
       providers: [
+        OrdersService,
+        {
+          provide: PrismaService,
+          useValue: createCheckoutPrismaStub(),
+        },
         {
           provide: HealthService,
           useValue: healthService,
@@ -142,11 +231,14 @@ describe('Pino HTTP log pipeline', () => {
     }).compile();
 
     app = module.createNestApplication();
+    app.useLogger(app.get(Logger));
     await app.init();
   });
 
   beforeEach(() => {
     logStream.output = '';
+    checkoutPersistence.idempotency = null;
+    checkoutPersistence.outbox = null;
     healthService.checkReadiness.mockReset();
     healthService.checkReadiness.mockResolvedValue({
       status: 'ok',
@@ -248,6 +340,40 @@ describe('Pino HTTP log pipeline', () => {
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(logStream.records()).toHaveLength(0);
+  });
+
+  it('emits the persisted checkout correlation metadata in actual Pino JSON logs', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/checkout-correlation')
+      .expect(201, { id: 'order-log-1' });
+    const requestId = response.headers['x-request-id'] as string;
+
+    await new Promise((resolve) => setImmediate(resolve));
+    const checkoutRecords = logStream
+      .records()
+      .filter((record) => record.event === 'checkout.committed');
+
+    expect(checkoutRecords).toHaveLength(1);
+    const record = checkoutRecords[0];
+    expect(record).toMatchObject({
+      event: 'checkout.committed',
+      requestId,
+      originRequestId: requestId,
+      orderId: 'order-log-1',
+      outboxEventId: 'outbox-log-1',
+    });
+    expect(record?.correlationId).toMatch(
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+    );
+    expect(checkoutPersistence.idempotency?.correlationId).toBe(
+      record?.correlationId,
+    );
+    expect(checkoutPersistence.outbox?.correlationId).toBe(
+      record?.correlationId,
+    );
+    expect(logStream.output).not.toContain(
+      'synthetic-private-delivery-address',
+    );
   });
 
   it('writes one error-level completion record for failed readiness', async () => {

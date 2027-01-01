@@ -20,6 +20,7 @@ type TestOrderStatus =
 
 function createService(products = [product], stockUpdateCount = 1) {
   const orderFindMany = vi.fn().mockResolvedValue([]);
+  const committedOutboxRecords: Array<Record<string, unknown>> = [];
   let savedIdempotency: {
     userId: string;
     key: string;
@@ -72,7 +73,10 @@ function createService(products = [product], stockUpdateCount = 1) {
     .mockImplementation(async () => savedIdempotency);
   const notificationOutboxCreate = vi
     .fn()
-    .mockResolvedValue({ id: 'outbox-1' });
+    .mockImplementation(async ({ data }) => {
+      committedOutboxRecords.push(data);
+      return { id: 'outbox-1' };
+    });
   const notificationCreate = vi.fn().mockResolvedValue({});
   const transaction = {
     product: {
@@ -109,8 +113,19 @@ function createService(products = [product], stockUpdateCount = 1) {
     },
   };
   const transactionMock = vi.fn(
-    (callback: (tx: typeof transaction) => Promise<unknown>) =>
-      callback(transaction),
+    async (callback: (tx: typeof transaction) => Promise<unknown>) => {
+      const previousIdempotency = savedIdempotency;
+      const previousOrder = createdOrder;
+      const previousOutboxCount = committedOutboxRecords.length;
+      try {
+        return await callback(transaction);
+      } catch (error) {
+        savedIdempotency = previousIdempotency;
+        createdOrder = previousOrder;
+        committedOutboxRecords.length = previousOutboxCount;
+        throw error;
+      }
+    },
   );
   const prisma = {
     order: {
@@ -135,6 +150,7 @@ function createService(products = [product], stockUpdateCount = 1) {
     idempotencyFindUnique,
     notificationOutboxCreate,
     notificationCreate,
+    getCommittedOutboxRecords: () => committedOutboxRecords,
     getSavedIdempotency: () => savedIdempotency,
     setSavedIdempotency: (record: NonNullable<typeof savedIdempotency>) => {
       savedIdempotency = record;
@@ -234,7 +250,12 @@ describe('OrdersService', () => {
   });
 
   it('rejects a stale total before decrementing inventory', async () => {
-    const { service, transaction } = createService();
+    const {
+      service,
+      transaction,
+      getSavedIdempotency,
+      getCommittedOutboxRecords,
+    } = createService();
 
     await expect(
       service.create(
@@ -249,6 +270,36 @@ describe('OrdersService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction.product.updateMany).not.toHaveBeenCalled();
     expect(transaction.order.create).not.toHaveBeenCalled();
+    expect(getSavedIdempotency()).toBeNull();
+    expect(getCommittedOutboxRecords()).toHaveLength(0);
+  });
+
+  it('rolls back correlation and outbox records when checkout fails after staging them', async () => {
+    const {
+      service,
+      notificationCreate,
+      getSavedIdempotency,
+      getCommittedOutboxRecords,
+    } = createService();
+    notificationCreate.mockRejectedValueOnce(
+      new Error('simulated notification persistence failure'),
+    );
+
+    await expect(
+      service.create(
+        {
+          items: [{ productId: product.id, quantity: 1 }],
+          expectedTotalCents: product.priceCents,
+          deliveryAddress: '1 Market Street, San Francisco',
+        },
+        'user-1',
+        idempotencyKey,
+        'request-failed',
+      ),
+    ).rejects.toThrow('simulated notification persistence failure');
+
+    expect(getSavedIdempotency()).toBeNull();
+    expect(getCommittedOutboxRecords()).toHaveLength(0);
   });
 
   it('rejects when inventory changes before the conditional update', async () => {
@@ -377,13 +428,26 @@ describe('OrdersService', () => {
   });
 
   it('replays a committed order after a concurrent idempotency-key collision', async () => {
-    const { service, transactionMock, transaction } = createService();
+    const {
+      service,
+      transactionMock,
+      transaction,
+      getSavedIdempotency,
+      getCommittedOutboxRecords,
+    } = createService();
+    const log = vi.spyOn(Logger.prototype, 'log');
     const request: OrderCreateInput = {
       items: [{ productId: product.id, quantity: 1 }],
       expectedTotalCents: product.priceCents,
       deliveryAddress: '1 Market Street, San Francisco',
     };
-    const original = await service.create(request, 'user-1', idempotencyKey);
+    const original = await service.create(
+      request,
+      'user-1',
+      idempotencyKey,
+      'request-winner',
+    );
+    const winningCorrelationId = getSavedIdempotency()?.correlationId;
     transactionMock.mockRejectedValueOnce(
       new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
         code: 'P2002',
@@ -391,11 +455,124 @@ describe('OrdersService', () => {
       }),
     );
 
-    const replay = await service.create(request, 'user-1', idempotencyKey);
+    const replay = await service.create(
+      request,
+      'user-1',
+      idempotencyKey,
+      'request-loser',
+    );
 
     expect(replay).toEqual(original);
+    expect(getSavedIdempotency()?.correlationId).toBe(winningCorrelationId);
+    expect(getSavedIdempotency()?.originRequestId).toBe('request-winner');
+    expect(getCommittedOutboxRecords()).toHaveLength(1);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        event: 'checkout.replayed',
+        correlationId: winningCorrelationId,
+        requestId: 'request-loser',
+        originRequestId: 'request-winner',
+      }),
+    );
     expect(transaction.product.updateMany).toHaveBeenCalledOnce();
     expect(transaction.order.create).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the winning correlation across simultaneous checkout requests', async () => {
+    const {
+      service,
+      transaction,
+      transactionMock,
+      getSavedIdempotency,
+      setSavedIdempotency,
+      getCommittedOutboxRecords,
+    } = createService();
+    const log = vi.spyOn(Logger.prototype, 'log');
+    let releaseReads!: () => void;
+    const bothReads = new Promise<void>((resolve) => {
+      releaseReads = resolve;
+    });
+    let readCount = 0;
+    transaction.orderIdempotency.findUnique.mockImplementation(async () => {
+      readCount += 1;
+      if (readCount <= 2) {
+        if (readCount === 2) {
+          releaseReads();
+        }
+        await bothReads;
+        return null;
+      }
+      return getSavedIdempotency();
+    });
+
+    let releaseWinnerCommit!: () => void;
+    const winnerCommitted = new Promise<void>((resolve) => {
+      releaseWinnerCommit = resolve;
+    });
+    transaction.orderIdempotency.create.mockImplementation(
+      async ({ data }) => {
+        if (getSavedIdempotency()) {
+          await winnerCommitted;
+          throw new Prisma.PrismaClientKnownRequestError(
+            'Unique constraint failed',
+            { code: 'P2002', clientVersion: '6.19.0' },
+          );
+        }
+        const record = { ...data, orderId: null };
+        setSavedIdempotency(record);
+        return record;
+      },
+    );
+    transactionMock.mockImplementation(async (callback) => {
+      const previousIdempotency = getSavedIdempotency();
+      try {
+        const result = await callback(transaction);
+        releaseWinnerCommit();
+        return result;
+      } catch (error) {
+        if (
+          !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+          error.code !== 'P2002'
+        ) {
+          if (previousIdempotency) {
+            setSavedIdempotency(previousIdempotency);
+          }
+        }
+        throw error;
+      }
+    });
+
+    const request: OrderCreateInput = {
+      items: [{ productId: product.id, quantity: 1 }],
+      expectedTotalCents: product.priceCents,
+      deliveryAddress: '1 Market Street, San Francisco',
+    };
+    const [first, second] = await Promise.all([
+      service.create(request, 'user-1', idempotencyKey, 'request-first'),
+      service.create(request, 'user-1', idempotencyKey, 'request-second'),
+    ]);
+    const winner = getSavedIdempotency();
+
+    expect(first).toEqual(second);
+    expect(winner?.correlationId).toMatch(
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+    );
+    expect(winner?.originRequestId).toMatch(/^request-(first|second)$/);
+    expect(getCommittedOutboxRecords()).toHaveLength(1);
+    expect(getCommittedOutboxRecords()[0]?.correlationId).toBe(
+      winner?.correlationId,
+    );
+    expect(
+      log.mock.calls.some(
+        ([record]) =>
+          typeof record === 'object' &&
+          record !== null &&
+          'event' in record &&
+          record.event === 'checkout.replayed' &&
+          'correlationId' in record &&
+          record.correlationId === winner?.correlationId,
+      ),
+    ).toBe(true);
   });
 
   it('scopes order reads to the authenticated user', async () => {
