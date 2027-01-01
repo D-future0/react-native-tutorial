@@ -63,8 +63,13 @@ export class OrdersController {
     @Param('id', new ZodValidationPipe(orderIdSchema)) id: string,
     @Body(new ZodValidationPipe(orderStatusUpdateSchema))
     body: OrderStatusUpdateInput,
+    @Req() request: AuthenticatedRequest,
   ) {
-    return this.ordersService.updateStatus(id, body.status);
+    return this.ordersService.updateStatus(
+      id,
+      body.status,
+      typeof request.id === 'string' ? request.id : undefined,
+    );
   }
 
   @Post()
@@ -77,7 +82,12 @@ export class OrdersController {
     const validatedKey = new ZodValidationPipe(idempotencyKeySchema).transform(
       idempotencyKey,
     );
-    return this.ordersService.create(body, request.user.sub, validatedKey);
+    return this.ordersService.create(
+      body,
+      request.user.sub,
+      validatedKey,
+      typeof request.id === 'string' ? request.id : undefined,
+    );
   }
 
   @Get(':id')

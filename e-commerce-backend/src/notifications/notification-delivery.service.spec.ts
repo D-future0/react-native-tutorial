@@ -1,7 +1,11 @@
 import { Logger } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { ExpoPushClient } from './expo-push-client.js';
-import { NotificationDeliveryService } from './notification-delivery.service.js';
+import { ExpoPushHttpError } from './expo-push-client.js';
+import {
+  NotificationDeliveryService,
+  safeErrorCode,
+} from './notification-delivery.service.js';
 
 const payload = {
   version: 1 as const,
@@ -21,6 +25,8 @@ const outbox = {
   id: 'outbox-1',
   userId: 'user-1',
   payload,
+  correlationId: null,
+  originRequestId: null,
 };
 const delivery = {
   id: 'delivery-1',
@@ -128,12 +134,27 @@ describe('NotificationDeliveryService', () => {
     vi.restoreAllMocks();
   });
 
+  it('returns controlled Expo HTTP error codes only for valid status values', () => {
+    expect(safeErrorCode(new ExpoPushHttpError(503))).toBe('expo_http_503');
+    expect(safeErrorCode(new ExpoPushHttpError(99))).toBe(
+      'notification_delivery_error',
+    );
+    expect(safeErrorCode(new ExpoPushHttpError(600))).toBe(
+      'notification_delivery_error',
+    );
+    expect(safeErrorCode(new ExpoPushHttpError(503.5))).toBe(
+      'notification_delivery_error',
+    );
+  });
+
   it('fans out to every active device and sends the versioned payload', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const event = {
       id: outbox.id,
       userId: outbox.userId,
       payload,
+      correlationId: null,
+      originRequestId: null,
       attempts: 0,
     };
     const { service, send, notificationOutbox, notificationDelivery } =

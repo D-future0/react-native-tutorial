@@ -11,8 +11,15 @@ export interface WorkerAttemptMetadata {
   attemptNumber: number;
 }
 
+export type NotificationErrorCode =
+  | 'expo_request_timeout'
+  | 'invalid_expo_response'
+  | 'notification_delivery_error'
+  | `expo_http_${number}`;
+
 export const CORRELATION_EVENT_NAMES = {
   checkoutCommitted: 'checkout.committed',
+  checkoutReplayed: 'checkout.replayed',
   notificationDeliveryRetry: 'notification.delivery.retry',
   notificationDeliveryAccepted: 'notification.delivery.accepted',
 } as const;
@@ -26,12 +33,17 @@ export interface CheckoutCommittedEvent extends CorrelationContext {
   outboxEventId: string;
 }
 
+export interface CheckoutReplayedEvent extends CorrelationContext {
+  event: typeof CORRELATION_EVENT_NAMES.checkoutReplayed;
+  orderId: string;
+}
+
 export interface NotificationDeliveryRetryEvent
   extends CorrelationContext, WorkerAttemptMetadata {
   event: typeof CORRELATION_EVENT_NAMES.notificationDeliveryRetry;
   outboxEventId: string;
   deliveryRecordId: string;
-  errorCode: string;
+  errorCode: NotificationErrorCode;
 }
 
 export interface NotificationDeliveryAcceptedEvent
@@ -44,6 +56,7 @@ export interface NotificationDeliveryAcceptedEvent
 
 export type CorrelationEvent =
   | CheckoutCommittedEvent
+  | CheckoutReplayedEvent
   | NotificationDeliveryRetryEvent
   | NotificationDeliveryAcceptedEvent;
 
@@ -84,6 +97,12 @@ export function serializeCorrelationEvent(
         ...context,
         orderId: event.orderId,
         outboxEventId: event.outboxEventId,
+      };
+    case CORRELATION_EVENT_NAMES.checkoutReplayed:
+      return {
+        event: event.event,
+        ...context,
+        orderId: event.orderId,
       };
     case CORRELATION_EVENT_NAMES.notificationDeliveryRetry:
       return {

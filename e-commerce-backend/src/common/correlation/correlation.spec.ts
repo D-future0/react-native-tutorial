@@ -22,6 +22,17 @@ describe('correlation metadata', () => {
     });
   });
 
+  it('generates distinct correlation IDs', () => {
+    expect(createCorrelationId()).not.toBe(createCorrelationId());
+  });
+
+  it('generates a fresh ID for every worker attempt', () => {
+    const first = createWorkerAttemptMetadata(1);
+    const second = createWorkerAttemptMetadata(2);
+
+    expect(first.attemptId).not.toBe(second.attemptId);
+  });
+
   it('serializes checkout events with only approved correlation fields', () => {
     const event = {
       event: CORRELATION_EVENT_NAMES.checkoutCommitted,

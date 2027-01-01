@@ -15,6 +15,7 @@ import {
   notificationPayloadSchema,
   type NotificationPayload,
 } from './notification-payload.js';
+import type { NotificationErrorCode } from '../common/correlation/correlation.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const WORKER_INTERVAL_MS = 5_000;
@@ -40,9 +41,16 @@ function retryDelay(attempt: number, base = RETRY_BASE_DELAY_MS): number {
   return Math.min(RETRY_MAX_DELAY_MS, base * 2 ** Math.max(0, attempt - 1));
 }
 
-function safeErrorCode(error: unknown): string {
+export function safeErrorCode(error: unknown): NotificationErrorCode {
   if (error instanceof ExpoPushHttpError) {
-    return `expo_http_${error.status}`;
+    if (
+      Number.isInteger(error.status) &&
+      error.status >= 100 &&
+      error.status <= 599
+    ) {
+      return `expo_http_${error.status}`;
+    }
+    return 'notification_delivery_error';
   }
   if (error instanceof Error && error.name === 'AbortError') {
     return 'expo_request_timeout';

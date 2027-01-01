@@ -3,11 +3,17 @@ import {
   ConflictException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { OrderStatus as PrismaOrderStatus } from '@prisma/client';
 import { createHash } from 'node:crypto';
+import {
+  CORRELATION_EVENT_NAMES,
+  createCorrelationId,
+  serializeCorrelationEvent,
+} from '../common/correlation/correlation.js';
 import type { OrderCreateInput } from '../common/zod-validation.pipe.js';
 import { createOrderNotificationOutboxInput } from '../notifications/notification-payload.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -55,6 +61,8 @@ const allowedStatusTransitions: Record<
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async findAll(userId: string): Promise<Order[]> {
@@ -77,7 +85,11 @@ export class OrdersService {
     }));
   }
 
-  async updateStatus(id: string, status: PrismaOrderStatus): Promise<Order> {
+  async updateStatus(
+    id: string,
+    status: PrismaOrderStatus,
+    requestId?: string,
+  ): Promise<Order> {
     return this.prisma.$transaction(async (transaction) => {
       const current = await transaction.order.findUnique({ where: { id } });
       if (!current) {
@@ -105,6 +117,7 @@ export class OrdersService {
         throw new NotFoundException(`Order ${id} not found`);
       }
       if (updated.userId) {
+        const correlationId = createCorrelationId();
         const event = createOrderNotificationOutboxInput(
           updated.id,
           updated.userId,
@@ -115,6 +128,8 @@ export class OrdersService {
             eventKey: event.eventKey,
             userId: event.userId,
             payload: event.payload,
+            correlationId,
+            originRequestId: requestId ?? null,
           },
         });
         await transaction.notification.create({
@@ -157,6 +172,7 @@ export class OrdersService {
     body: OrderCreateInput,
     userId: string,
     idempotencyKey: string,
+    requestId?: string,
   ): Promise<Order> {
     const requestHash = createHash('sha256')
       .update(
@@ -176,18 +192,34 @@ export class OrdersService {
     };
 
     try {
-      const order = await this.prisma.$transaction(async (transaction) => {
+      const result = await this.prisma.$transaction(async (transaction) => {
         const existingRequest = await transaction.orderIdempotency.findUnique({
           where: idempotencyWhere,
         });
         if (existingRequest) {
-          return this.loadIdempotentOrder(existingRequest, requestHash, (id) =>
-            transaction.order.findUnique({ where: { id } }),
-          );
+          return {
+            order: await this.loadIdempotentOrder(
+              existingRequest,
+              requestHash,
+              (id) => transaction.order.findUnique({ where: { id } }),
+            ),
+            correlationId: existingRequest.correlationId,
+            originRequestId: existingRequest.originRequestId,
+            outboxEventId: null,
+            replayed: true,
+          };
         }
 
+        const correlationId = createCorrelationId();
+        const originRequestId = requestId ?? null;
         await transaction.orderIdempotency.create({
-          data: { userId, key: idempotencyKey, requestHash },
+          data: {
+            userId,
+            key: idempotencyKey,
+            requestHash,
+            correlationId,
+            originRequestId,
+          },
         });
 
         const requestedQuantities = new Map<string, number>();
@@ -293,11 +325,13 @@ export class OrdersService {
           userId,
           createdOrder.status,
         );
-        await transaction.notificationOutbox.create({
+        const outboxEvent = await transaction.notificationOutbox.create({
           data: {
             eventKey: event.eventKey,
             userId: event.userId,
             payload: event.payload,
+            correlationId,
+            originRequestId,
           },
         });
         await transaction.notification.create({
@@ -307,10 +341,37 @@ export class OrdersService {
           where: idempotencyWhere,
           data: { orderId: createdOrder.id },
         });
-        return createdOrder;
+        return {
+          order: createdOrder,
+          correlationId,
+          originRequestId,
+          outboxEventId: outboxEvent.id,
+          replayed: false,
+        };
       });
 
-      return this.deserialize(order);
+      if (result.replayed) {
+        this.logCheckoutReplay(
+          result.order.id,
+          result.correlationId,
+          result.originRequestId,
+          requestId,
+        );
+      } else if (result.outboxEventId) {
+        this.logger.log(
+          serializeCorrelationEvent({
+            event: CORRELATION_EVENT_NAMES.checkoutCommitted,
+            correlationId: result.correlationId,
+            ...(requestId === undefined ? {} : { requestId }),
+            ...(result.originRequestId === null
+              ? {}
+              : { originRequestId: result.originRequestId }),
+            orderId: result.order.id,
+            outboxEventId: result.outboxEventId,
+          }),
+        );
+      }
+      return this.deserialize(result.order);
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -320,19 +381,52 @@ export class OrdersService {
           where: idempotencyWhere,
         });
         if (existingRequest) {
-          return this.deserialize(
-            await this.loadIdempotentOrder(existingRequest, requestHash, (id) =>
-              this.prisma.order.findUnique({ where: { id } }),
-            ),
+          const order = await this.loadIdempotentOrder(
+            existingRequest,
+            requestHash,
+            (id) => this.prisma.order.findUnique({ where: { id } }),
           );
+          this.logCheckoutReplay(
+            order.id,
+            existingRequest.correlationId,
+            existingRequest.originRequestId,
+            requestId,
+          );
+          return this.deserialize(order);
         }
       }
       throw error;
     }
   }
 
+  private logCheckoutReplay(
+    orderId: string,
+    correlationId: string | null,
+    originRequestId: string | null,
+    requestId?: string,
+  ): void {
+    if (correlationId === null) {
+      return;
+    }
+
+    this.logger.log(
+      serializeCorrelationEvent({
+        event: CORRELATION_EVENT_NAMES.checkoutReplayed,
+        correlationId,
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(originRequestId === null ? {} : { originRequestId }),
+        orderId,
+      }),
+    );
+  }
+
   private async loadIdempotentOrder(
-    idempotency: { requestHash: string; orderId: string | null },
+    idempotency: {
+      requestHash: string;
+      orderId: string | null;
+      correlationId: string | null;
+      originRequestId: string | null;
+    },
     requestHash: string,
     findOrder: (id: string) => Promise<OrderRecord | null>,
   ): Promise<OrderRecord> {
