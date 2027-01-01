@@ -77,18 +77,55 @@ function createService(options?: {
         return [];
       }),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-    update: vi.fn().mockResolvedValue({}),
+    update: vi
+      .fn()
+      .mockImplementation(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string };
+          data: Record<string, unknown>;
+        }) => {
+          const index = pendingDeliveryRecords.findIndex(
+            (record) =>
+              typeof record === 'object' &&
+              record !== null &&
+              'id' in record &&
+              record.id === where.id,
+          );
+          if (index !== -1) {
+            const record = pendingDeliveryRecords[index];
+            if (typeof record === 'object' && record !== null) {
+              pendingDeliveryRecords[index] = { ...record, ...data };
+            }
+          }
+          return {};
+        },
+      ),
     createMany: vi.fn().mockImplementation(async ({ data }) => {
+      const nextId = pendingDeliveryRecords.length + 1;
       pendingDeliveryRecords.push(
         ...data.map(
-          (item: {
-            notificationOutboxId: string;
-            devicePushTokenId: string;
-            expoPushToken: string;
-          }) => ({
+          (
+            item: {
+              notificationOutboxId: string;
+              devicePushTokenId: string;
+              expoPushToken: string;
+            },
+            index: number,
+          ) => ({
             ...delivery,
             ...item,
-            notificationOutbox: outbox,
+            id: `delivery-${nextId + index}`,
+            notificationOutbox:
+              options?.outboxEvents?.find(
+                (event) =>
+                  typeof event === 'object' &&
+                  event !== null &&
+                  'id' in event &&
+                  event.id === item.notificationOutboxId,
+              ) ?? outbox,
             devicePushToken: registeredDevices.find(
               (registeredDevice) =>
                 registeredDevice.id === item.devicePushTokenId,
@@ -135,6 +172,7 @@ function createService(options?: {
     notificationDelivery,
     devicePushToken,
     prismaTransaction,
+    getPendingDeliveryRecords: () => pendingDeliveryRecords,
   };
 }
 
@@ -212,27 +250,39 @@ describe('NotificationDeliveryService', () => {
   });
 
   it('fans out to every active device and sends the versioned payload', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const event = {
       id: outbox.id,
       userId: outbox.userId,
       payload,
-      correlationId: null,
-      originRequestId: null,
+      correlationId: 'corr-001',
+      originRequestId: 'req-origin',
       attempts: 0,
     };
-    const { service, send, notificationOutbox, notificationDelivery } =
-      createService({
-        outboxEvents: [event],
-        devices: [
-          device,
-          {
-            ...device,
-            id: 'device-2',
-            expoPushToken: 'ExponentPushToken[second-device]',
-          },
-        ],
-      });
+    const {
+      service,
+      send,
+      notificationOutbox,
+      notificationDelivery,
+      getPendingDeliveryRecords,
+    } = createService({
+      outboxEvents: [event],
+      devices: [
+        device,
+        {
+          ...device,
+          id: 'device-2',
+          expoPushToken: 'ExponentPushToken[second-device]',
+        },
+      ],
+    });
+    send.mockResolvedValue([
+      { status: 'ok', id: 'ticket-1' },
+      { status: 'ok', id: 'ticket-2' },
+    ]);
 
     await service.processPendingNotifications();
 
@@ -278,6 +328,139 @@ describe('NotificationDeliveryService', () => {
         data: { ...payload, recipientUserId: 'user-1' },
       },
     ]);
+
+    const deliveryRecords = getPendingDeliveryRecords() as Array<{
+      id: string;
+      devicePushTokenId: string;
+      notificationOutboxId: string;
+      status: string;
+    }>;
+    expect(deliveryRecords.map((record) => record.id)).toEqual([
+      'delivery-1',
+      'delivery-2',
+    ]);
+    expect(
+      new Set(deliveryRecords.map((record) => record.devicePushTokenId)).size,
+    ).toBe(2);
+    const logRecords = infoLog.mock.calls.map(
+      ([record]) => record as Record<string, unknown>,
+    );
+    const started = logRecords.filter(
+      (record) => record.event === 'notification.delivery.started',
+    );
+    const accepted = logRecords.filter(
+      (record) => record.event === 'notification.delivery.accepted',
+    );
+    expect(started).toHaveLength(2);
+    expect(accepted).toHaveLength(2);
+    expect(new Set(started.map((record) => record.attemptId)).size).toBe(2);
+    for (const record of deliveryRecords) {
+      const start = started.find(
+        (logRecord) => logRecord.deliveryRecordId === record.id,
+      );
+      const result = accepted.find(
+        (logRecord) => logRecord.deliveryRecordId === record.id,
+      );
+      expect(record.status).toBe('ticketed');
+      expect(start).toMatchObject({
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        outboxEventId: outbox.id,
+      });
+      expect(result).toMatchObject({
+        correlationId: 'corr-001',
+        outboxEventId: outbox.id,
+        attemptId: start?.attemptId,
+      });
+      expect(record.notificationOutboxId).toBe(outbox.id);
+    }
+    const ticketedIds = notificationDelivery.update.mock.calls
+      .filter(([args]) => args.data.status === 'ticketed')
+      .map(([args]) => args.where.id);
+    expect(new Set(ticketedIds)).toEqual(
+      new Set(deliveryRecords.map((record) => record.id)),
+    );
+    const ticketOneUpdate = notificationDelivery.update.mock.calls.find(
+      ([args]) => args.data.ticketId === 'ticket-1',
+    );
+    const ticketTwoUpdate = notificationDelivery.update.mock.calls.find(
+      ([args]) => args.data.ticketId === 'ticket-2',
+    );
+    expect(ticketOneUpdate?.[0].where.id).toBe(
+      deliveryRecords.find((record) => record.devicePushTokenId === device.id)
+        ?.id,
+    );
+    expect(ticketTwoUpdate?.[0].where.id).toBe(
+      deliveryRecords.find((record) => record.devicePushTokenId === 'device-2')
+        ?.id,
+    );
+  });
+
+  it('keeps mixed-correlation deliveries isolated in a shared Expo batch', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    const secondDevice = {
+      ...device,
+      id: 'device-2',
+      userId: 'user-2',
+      expoPushToken: 'ExponentPushToken[second-device]',
+    };
+    const secondOutbox = {
+      ...outbox,
+      id: 'outbox-2',
+      userId: 'user-2',
+      correlationId: 'corr-002',
+      originRequestId: 'req-origin-2',
+    };
+    const secondDelivery = {
+      ...delivery,
+      id: 'delivery-2',
+      notificationOutboxId: secondOutbox.id,
+      notificationOutbox: secondOutbox,
+      devicePushTokenId: secondDevice.id,
+      devicePushToken: secondDevice,
+      expoPushToken: secondDevice.expoPushToken,
+    };
+    const { service, send } = createService({
+      pendingDeliveries: [correlatedDelivery, secondDelivery],
+      devices: [device, secondDevice],
+    });
+    send.mockResolvedValue([
+      { status: 'ok', id: 'ticket-1' },
+      { status: 'ok', id: 'ticket-2' },
+    ]);
+
+    await service.processPendingNotifications();
+
+    const logs = infoLog.mock.calls.map(
+      ([record]) => record as Record<string, unknown>,
+    );
+    const deliveryLogs = logs.filter(
+      (record) =>
+        record.event === 'notification.delivery.started' ||
+        record.event === 'notification.delivery.accepted',
+    );
+    const expectedByDelivery = {
+      'delivery-1': { correlationId: 'corr-001', outboxEventId: outbox.id },
+      'delivery-2': {
+        correlationId: 'corr-002',
+        outboxEventId: secondOutbox.id,
+      },
+    };
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(deliveryLogs).toHaveLength(4);
+    for (const record of deliveryLogs) {
+      const expected =
+        expectedByDelivery[
+          record.deliveryRecordId as keyof typeof expectedByDelivery
+        ];
+      expect(record).toMatchObject(expected);
+      expect(record.correlationId).not.toBe(
+        record.deliveryRecordId === 'delivery-1' ? 'corr-002' : 'corr-001',
+      );
+    }
   });
 
   it('skips a delivery when the device has since been assigned to another user', async () => {
@@ -629,6 +812,55 @@ describe('NotificationDeliveryService', () => {
     expect(warnLog.mock.invocationCallOrder[0]).toBeGreaterThan(
       notificationDelivery.update.mock.invocationCallOrder[0],
     );
+  });
+
+  it('keeps correlation stable and attempt IDs fresh across successive retries', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const { service, send } = createService({
+      pendingDeliveries: [correlatedDelivery],
+    });
+    send
+      .mockRejectedValueOnce(new ExpoPushHttpError(503))
+      .mockRejectedValueOnce(new ExpoPushHttpError(429))
+      .mockResolvedValueOnce([{ status: 'ok', id: 'ticket-1' }]);
+
+    await service.processPendingNotifications();
+    await service.processPendingNotifications();
+    await service.processPendingNotifications();
+
+    const starts = infoLog.mock.calls
+      .map(([record]) => record as Record<string, unknown>)
+      .filter((record) => record.event === 'notification.delivery.started');
+    const retries = warnLog.mock.calls
+      .map(([record]) => record as Record<string, unknown>)
+      .filter((record) => record.event === 'notification.delivery.retry');
+    const accepted = infoLog.mock.calls
+      .map(([record]) => record as Record<string, unknown>)
+      .find((record) => record.event === 'notification.delivery.accepted');
+
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(starts.map((record) => record.attemptNumber)).toEqual([1, 2, 3]);
+    expect(starts.every((record) => record.correlationId === 'corr-001')).toBe(
+      true,
+    );
+    expect(new Set(starts.map((record) => record.attemptId)).size).toBe(3);
+    expect(retries.map((record) => record.errorCode)).toEqual([
+      'expo_http_503',
+      'expo_http_429',
+    ]);
+    expect(retries.map((record) => record.attemptId)).toEqual(
+      starts.slice(0, 2).map((record) => record.attemptId),
+    );
+    expect(accepted).toMatchObject({
+      correlationId: 'corr-001',
+      attemptNumber: 3,
+      attemptId: starts[2]?.attemptId,
+    });
   });
 
   it('normalizes arbitrary ticket error strings before persistence or logging', async () => {

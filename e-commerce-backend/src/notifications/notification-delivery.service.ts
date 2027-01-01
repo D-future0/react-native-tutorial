@@ -321,6 +321,7 @@ export class NotificationDeliveryService
     }
   }
 
+  // TODO: Fence delivery and receipt writes so expired workers cannot overwrite reclaimed work.
   private async sendPendingDeliveries(): Promise<void> {
     const now = new Date();
     const candidates = await this.prisma.notificationDelivery.findMany({
