@@ -30,4 +30,12 @@ describe('MetricsService', () => {
       ),
     ).toBe(false);
   });
+
+  it('clears its registry when the module shuts down', async () => {
+    const service = new MetricsService();
+
+    service.onModuleDestroy();
+
+    expect((await service.getMetrics()).trim()).toBe('');
+  });
 });

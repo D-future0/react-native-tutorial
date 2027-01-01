@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { collectDefaultMetrics, Registry } from 'prom-client';
 
 @Injectable()
-export class MetricsService {
+export class MetricsService implements OnModuleDestroy {
   private readonly registry = new Registry();
 
   constructor() {
@@ -19,5 +19,9 @@ export class MetricsService {
 
   async getMetrics(): Promise<string> {
     return this.registry.metrics();
+  }
+
+  onModuleDestroy(): void {
+    this.registry.clear();
   }
 }

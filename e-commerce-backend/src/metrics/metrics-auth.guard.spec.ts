@@ -17,7 +17,7 @@ function createGuard(
   const config = {
     get: (key: string) => (key === 'METRICS_ENABLED' ? enabled : token),
   } as unknown as ConfigService;
-  return new MetricsAuthGuard(config, logger as PinoLogger);
+  return new MetricsAuthGuard(config, logger as unknown as PinoLogger);
 }
 
 function createContext(authorization?: string): ExecutionContext {
@@ -72,6 +72,14 @@ describe('MetricsAuthGuard', () => {
     const guard = createGuard('true', validToken);
 
     expect(guard.canActivate(createContext(`Bearer ${validToken}`))).toBe(true);
+  });
+
+  it('rejects a correctly formatted but incorrect bearer token', () => {
+    const guard = createGuard('true', validToken);
+
+    expect(() =>
+      guard.canActivate(createContext(`Bearer ${'b'.repeat(64)}`)),
+    ).toThrow(UnauthorizedException);
   });
 
   it('rate-limits sanitized authentication failure diagnostics', () => {
