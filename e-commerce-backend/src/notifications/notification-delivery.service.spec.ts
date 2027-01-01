@@ -4,6 +4,7 @@ import type { ExpoPushClient } from './expo-push-client.js';
 import { ExpoPushHttpError } from './expo-push-client.js';
 import {
   NotificationDeliveryService,
+  normalizeExpoErrorCode,
   safeErrorCode,
 } from './notification-delivery.service.js';
 
@@ -38,6 +39,14 @@ const delivery = {
   sendAttempts: 0,
   receiptAttempts: 0,
   ticketId: 'ticket-1',
+};
+const correlatedDelivery = {
+  ...delivery,
+  notificationOutbox: {
+    ...outbox,
+    correlationId: 'corr-001',
+    originRequestId: 'req-origin',
+  },
 };
 
 function createService(options?: {
@@ -147,6 +156,61 @@ describe('NotificationDeliveryService', () => {
     );
   });
 
+  it('normalizes provider error strings to an allowlist', () => {
+    expect(
+      normalizeExpoErrorCode('DeviceNotRegistered', 'expo_ticket_error'),
+    ).toBe('expo_device_not_registered');
+    expect(
+      normalizeExpoErrorCode('MessageRateExceeded', 'expo_receipt_error'),
+    ).toBe('expo_message_rate_exceeded');
+    expect(
+      normalizeExpoErrorCode('synthetic-provider-secret', 'expo_receipt_error'),
+    ).toBe('expo_receipt_error');
+  });
+
+  it('includes persisted correlation metadata in outbox fan-out failure diagnostics', async () => {
+    const errorLog = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
+    const event = {
+      id: outbox.id,
+      userId: outbox.userId,
+      payload,
+      correlationId: 'corr-001',
+      originRequestId: 'req-origin',
+      attempts: 0,
+    };
+    const { service, devicePushToken, notificationOutbox } = createService({
+      outboxEvents: [event],
+    });
+    devicePushToken.findMany.mockRejectedValueOnce(
+      new Error('synthetic internal failure'),
+    );
+
+    await service.processPendingNotifications();
+
+    expect(notificationOutbox.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: outbox.id },
+        data: expect.objectContaining({
+          lastError: 'notification_delivery_error',
+        }),
+      }),
+    );
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.outbox.fanout.failed',
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        outboxEventId: outbox.id,
+        errorCode: 'notification_delivery_error',
+      }),
+    );
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(
+      'synthetic internal failure',
+    );
+  });
+
   it('fans out to every active device and sends the versioned payload', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const event = {
@@ -217,9 +281,14 @@ describe('NotificationDeliveryService', () => {
   });
 
   it('skips a delivery when the device has since been assigned to another user', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    const errorLog = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
     const reassignedDelivery = {
-      ...delivery,
+      ...correlatedDelivery,
       devicePushToken: { ...device, userId: 'user-2' },
     };
     const { service, send, notificationDelivery } = createService({
@@ -233,10 +302,23 @@ describe('NotificationDeliveryService', () => {
       where: { id: delivery.id },
       data: { status: 'skipped', lockedUntil: null },
     });
+    expect(infoLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.delivery.skipped',
+        reason: 'device_reassigned',
+        correlationId: 'corr-001',
+      }),
+    );
+    expect(infoLog.mock.invocationCallOrder[0]).toBeGreaterThan(
+      notificationDelivery.update.mock.invocationCallOrder[0],
+    );
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it('processes legacy pending deliveries without correlation metadata', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
     const { service, send, notificationDelivery } = createService({
       pendingDeliveries: [delivery],
     });
@@ -245,6 +327,12 @@ describe('NotificationDeliveryService', () => {
     expect(send).toHaveBeenCalledOnce();
     expect(delivery.notificationOutbox.correlationId).toBeNull();
     expect(delivery.notificationOutbox.originRequestId).toBeNull();
+    const accepted = infoLog.mock.calls
+      .map(([record]) => record as Record<string, unknown>)
+      .find((record) => record.event === 'notification.delivery.accepted');
+    expect(accepted).toBeDefined();
+    expect(accepted).not.toHaveProperty('correlationId');
+    expect(accepted).not.toHaveProperty('originRequestId');
 
     expect(notificationDelivery.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -258,10 +346,77 @@ describe('NotificationDeliveryService', () => {
     );
   });
 
-  it('marks successful receipts as receipt-confirmed', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  it('reuses one correlated attempt ID for delivery start and provider acceptance', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    const { service, notificationDelivery } = createService({
+      pendingDeliveries: [correlatedDelivery],
+    });
+
+    await service.processPendingNotifications();
+
+    const records = infoLog.mock.calls.map(
+      ([record]) => record as Record<string, unknown>,
+    );
+    const started = records.find(
+      (record) => record.event === 'notification.delivery.started',
+    );
+    const accepted = records.find(
+      (record) => record.event === 'notification.delivery.accepted',
+    );
+    expect(started).toMatchObject({
+      correlationId: 'corr-001',
+      originRequestId: 'req-origin',
+      outboxEventId: outbox.id,
+      deliveryRecordId: delivery.id,
+      attemptNumber: 1,
+      attemptId: expect.any(String),
+    });
+    expect(infoLog.mock.invocationCallOrder[0]).toBeGreaterThan(
+      notificationDelivery.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(accepted).toMatchObject({
+      correlationId: 'corr-001',
+      originRequestId: 'req-origin',
+      attemptNumber: 1,
+      attemptId: started?.attemptId,
+      durationMs: expect.any(Number),
+    });
+    expect(infoLog.mock.invocationCallOrder[1]).toBeGreaterThan(
+      notificationDelivery.update.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not log provider acceptance when the state update fails', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    const { service, notificationDelivery } = createService({
+      pendingDeliveries: [correlatedDelivery],
+    });
+    notificationDelivery.update.mockRejectedValueOnce(
+      new Error('synthetic persistence failure'),
+    );
+
+    await expect(service.processPendingNotifications()).rejects.toThrow(
+      'synthetic persistence failure',
+    );
+    expect(
+      infoLog.mock.calls.some(
+        ([record]) =>
+          (record as Record<string, unknown>).event ===
+          'notification.delivery.accepted',
+      ),
+    ).toBe(false);
+  });
+
+  it('confirms receipts with their persisted correlation and attempt metadata', async () => {
+    const infoLog = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
     const { service, getReceipts, notificationDelivery } = createService({
-      pendingReceipts: [delivery],
+      pendingReceipts: [correlatedDelivery],
     });
     getReceipts.mockResolvedValue({
       'ticket-1': { status: 'ok' },
@@ -279,12 +434,37 @@ describe('NotificationDeliveryService', () => {
         }),
       }),
     );
+    expect(notificationDelivery.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'ticketed' }),
+        include: { notificationOutbox: true },
+      }),
+    );
+    expect(infoLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.receipt.confirmed',
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        outboxEventId: outbox.id,
+        deliveryRecordId: delivery.id,
+        attemptNumber: delivery.receiptAttempts + 1,
+        attemptId: expect.any(String),
+      }),
+    );
+    expect(infoLog.mock.invocationCallOrder[0]).toBeGreaterThan(
+      notificationDelivery.update.mock.invocationCallOrder[0],
+    );
   });
 
   it('deactivates an invalid device token returned in an Expo ticket', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const errorLog = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
     const { service, send, devicePushToken, notificationDelivery } =
-      createService({ pendingDeliveries: [delivery] });
+      createService({ pendingDeliveries: [correlatedDelivery] });
     send.mockResolvedValue([
       {
         status: 'error',
@@ -313,17 +493,31 @@ describe('NotificationDeliveryService', () => {
         where: { id: delivery.id },
         data: expect.objectContaining({
           status: 'failed',
-          lastError: 'DeviceNotRegistered',
+          lastError: 'expo_device_not_registered',
         }),
       }),
     );
+    expect(warnLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.delivery.failed',
+        errorCode: 'expo_device_not_registered',
+        correlationId: 'corr-001',
+      }),
+    );
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it('deactivates a device when the Expo receipt reports it is no longer registered', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
-    const { service, getReceipts, devicePushToken } = createService({
-      pendingReceipts: [delivery],
-    });
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const errorLog = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => {});
+    const { service, getReceipts, devicePushToken, notificationDelivery } =
+      createService({
+        pendingReceipts: [correlatedDelivery],
+      });
     getReceipts.mockResolvedValue({
       'ticket-1': {
         status: 'error',
@@ -342,12 +536,69 @@ describe('NotificationDeliveryService', () => {
         },
       }),
     );
+    expect(notificationDelivery.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: delivery.id },
+        data: expect.objectContaining({
+          status: 'failed',
+          lastError: 'expo_device_not_registered',
+        }),
+      }),
+    );
+    expect(warnLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.receipt.failed',
+        errorCode: 'expo_device_not_registered',
+        correlationId: 'corr-001',
+      }),
+    );
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  it('retries receipts with a unique correlated attempt ID', async () => {
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const { service, getReceipts, notificationDelivery } = createService({
+      pendingReceipts: [correlatedDelivery],
+    });
+    getReceipts.mockResolvedValue({});
+
+    await service.processPendingNotifications();
+
+    expect(notificationDelivery.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: delivery.id },
+        data: expect.objectContaining({
+          status: 'ticketed',
+          receiptAttempts: 1,
+          lastError: 'receipt_not_ready',
+        }),
+      }),
+    );
+    expect(warnLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.receipt.retry',
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        outboxEventId: outbox.id,
+        deliveryRecordId: delivery.id,
+        attemptNumber: 1,
+        attemptId: expect.any(String),
+        errorCode: 'receipt_not_ready',
+      }),
+    );
+    expect(warnLog.mock.invocationCallOrder[0]).toBeGreaterThan(
+      notificationDelivery.update.mock.invocationCallOrder[0],
+    );
   });
 
   it('retries transient Expo request failures with bounded attempts', async () => {
-    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
     const { service, send, notificationDelivery } = createService({
-      pendingDeliveries: [{ ...delivery, sendAttempts: 1 }],
+      pendingDeliveries: [{ ...correlatedDelivery, sendAttempts: 1 }],
     });
     send.mockRejectedValue(new Error('network down'));
 
@@ -365,6 +616,78 @@ describe('NotificationDeliveryService', () => {
         }),
       }),
     );
+    expect(warnLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.delivery.retry',
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        attemptNumber: 2,
+        attemptId: expect.any(String),
+        errorCode: 'notification_delivery_error',
+      }),
+    );
+    expect(warnLog.mock.invocationCallOrder[0]).toBeGreaterThan(
+      notificationDelivery.update.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('normalizes arbitrary ticket error strings before persistence or logging', async () => {
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const { service, send, notificationDelivery } = createService({
+      pendingDeliveries: [correlatedDelivery],
+    });
+    const providerSecret = 'synthetic-provider-secret';
+    send.mockResolvedValue([
+      {
+        status: 'error',
+        details: { error: providerSecret },
+      },
+    ]);
+    await service.processPendingNotifications();
+
+    expect(notificationDelivery.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: delivery.id },
+        data: expect.objectContaining({ lastError: 'expo_ticket_error' }),
+      }),
+    );
+    const logText = JSON.stringify(warnLog.mock.calls);
+    expect(logText).toContain('expo_ticket_error');
+    expect(logText).not.toContain(providerSecret);
+  });
+
+  it('normalizes arbitrary receipt error strings before persistence or logging', async () => {
+    const warnLog = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const { service, getReceipts, notificationDelivery } = createService({
+      pendingReceipts: [correlatedDelivery],
+    });
+    const providerSecret = 'synthetic-receipt-error-secret';
+    getReceipts.mockResolvedValue({
+      'ticket-1': {
+        status: 'error',
+        details: { error: providerSecret },
+      },
+    });
+
+    await service.processPendingNotifications();
+
+    expect(notificationDelivery.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: delivery.id },
+        data: expect.objectContaining({ lastError: 'expo_receipt_error' }),
+      }),
+    );
+    expect(warnLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'notification.receipt.failed',
+        errorCode: 'expo_receipt_error',
+      }),
+    );
+    expect(JSON.stringify(warnLog.mock.calls)).not.toContain(providerSecret);
   });
 
   it('removes registrations inactive for 60 days and retains redacted delivery history', async () => {
@@ -373,9 +696,7 @@ describe('NotificationDeliveryService', () => {
     const staleBefore = new Date(now.getTime() - 60 * 24 * 60 * 60_000);
     devicePushToken.findMany.mockResolvedValue([{ id: 'stale-device' }]);
 
-    await expect(
-      service.cleanupStaleDeviceRegistrations(now),
-    ).resolves.toBe(1);
+    await expect(service.cleanupStaleDeviceRegistrations(now)).resolves.toBe(1);
 
     expect(devicePushToken.findMany).toHaveBeenNthCalledWith(1, {
       where: { lastSeenAt: { lt: staleBefore } },

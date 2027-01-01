@@ -4,7 +4,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import type { NotificationDelivery, Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import {
   createDevicePushSecret,
   hashDevicePushSecret,
@@ -15,7 +15,16 @@ import {
   notificationPayloadSchema,
   type NotificationPayload,
 } from './notification-payload.js';
-import type { NotificationErrorCode } from '../common/correlation/correlation.js';
+import {
+  CORRELATION_EVENT_NAMES,
+  createWorkerAttemptMetadata,
+  serializeCorrelationEvent,
+} from '../common/correlation/correlation.js';
+import type {
+  NotificationErrorCode,
+  WorkerAttemptMetadata,
+  WorkerCorrelationContext,
+} from '../common/correlation/correlation.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const WORKER_INTERVAL_MS = 5_000;
@@ -36,9 +45,30 @@ const REDACTED_PUSH_TOKEN = '[redacted]';
 type DeliveryWithRelations = Prisma.NotificationDeliveryGetPayload<{
   include: { notificationOutbox: true; devicePushToken: true };
 }>;
+type DeliveryWithOutbox = Prisma.NotificationDeliveryGetPayload<{
+  include: { notificationOutbox: true };
+}>;
+type DeliveryWithCorrelation = Pick<
+  DeliveryWithRelations,
+  'id' | 'notificationOutboxId' | 'notificationOutbox'
+>;
 
 function retryDelay(attempt: number, base = RETRY_BASE_DELAY_MS): number {
   return Math.min(RETRY_MAX_DELAY_MS, base * 2 ** Math.max(0, attempt - 1));
+}
+
+function correlationContext(outbox: {
+  correlationId: string | null;
+  originRequestId: string | null;
+}): WorkerCorrelationContext {
+  return {
+    ...(outbox.correlationId === null
+      ? {}
+      : { correlationId: outbox.correlationId }),
+    ...(outbox.originRequestId === null
+      ? {}
+      : { originRequestId: outbox.originRequestId }),
+  };
 }
 
 export function safeErrorCode(error: unknown): NotificationErrorCode {
@@ -61,6 +91,38 @@ export function safeErrorCode(error: unknown): NotificationErrorCode {
   return 'notification_delivery_error';
 }
 
+export function normalizeExpoErrorCode(
+  value: unknown,
+  fallback: 'expo_ticket_error' | 'expo_receipt_error',
+): NotificationErrorCode {
+  switch (value) {
+    case 'DeviceNotRegistered':
+      return 'expo_device_not_registered';
+    case 'MessageRateExceeded':
+      return 'expo_message_rate_exceeded';
+    case 'InvalidCredentials':
+      return 'expo_invalid_credentials';
+    case 'MessageTooBig':
+      return 'expo_message_too_big';
+    case 'MismatchSenderId':
+      return 'expo_mismatch_sender_id';
+    default:
+      return fallback;
+  }
+}
+
+function shouldLogFailureAsError(errorCode: NotificationErrorCode): boolean {
+  const httpStatus = /^expo_http_(\d{3})$/.exec(errorCode)?.[1];
+  return (
+    errorCode === 'expo_request_timeout' ||
+    errorCode === 'invalid_expo_response' ||
+    errorCode === 'notification_delivery_error' ||
+    errorCode === 'expo_invalid_credentials' ||
+    errorCode === 'expo_mismatch_sender_id' ||
+    (httpStatus !== undefined && Number(httpStatus) >= 500)
+  );
+}
+
 function isRetryableExpoHttpError(error: unknown): boolean {
   return (
     !(error instanceof ExpoPushHttpError) ||
@@ -76,7 +138,8 @@ export class NotificationDeliveryService
 {
   private readonly logger = new Logger(NotificationDeliveryService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
-  private registrationCleanupTimer: ReturnType<typeof setInterval> | null = null;
+  private registrationCleanupTimer: ReturnType<typeof setInterval> | null =
+    null;
   private processing = false;
 
   constructor(
@@ -128,9 +191,7 @@ export class NotificationDeliveryService
     }
   }
 
-  async cleanupStaleDeviceRegistrations(
-    now = new Date(),
-  ): Promise<number> {
+  async cleanupStaleDeviceRegistrations(now = new Date()): Promise<number> {
     const staleBefore = new Date(now.getTime() - STALE_REGISTRATION_AGE_MS);
     const candidates = await this.prisma.devicePushToken.findMany({
       where: { lastSeenAt: { lt: staleBefore } },
@@ -237,6 +298,7 @@ export class NotificationDeliveryService
         });
       } catch (error) {
         const attempts = event.attempts + 1;
+        const errorCode = safeErrorCode(error);
         await this.prisma.notificationOutbox.update({
           where: { id: event.id },
           data: {
@@ -244,16 +306,16 @@ export class NotificationDeliveryService
             attempts,
             nextAttemptAt: new Date(Date.now() + retryDelay(attempts)),
             lockedUntil: null,
-            lastError: safeErrorCode(error),
+            lastError: errorCode,
           },
         });
         this.logger.error(
-          {
-            operation: 'notification_event_fanout',
-            eventId: event.id,
-            errorCode: safeErrorCode(error),
-          },
-          'Could not fan out notification event.',
+          serializeCorrelationEvent({
+            event: CORRELATION_EVENT_NAMES.notificationOutboxFanoutFailed,
+            ...correlationContext(event),
+            outboxEventId: event.id,
+            errorCode,
+          }),
         );
       }
     }
@@ -275,8 +337,9 @@ export class NotificationDeliveryService
       take: PUSH_BATCH_SIZE,
     });
     const batch: {
-      delivery: (typeof candidates)[number];
+      delivery: DeliveryWithRelations;
       payload: NotificationPayload;
+      attempt: WorkerAttemptMetadata;
     }[] = [];
 
     for (const delivery of candidates) {
@@ -291,6 +354,7 @@ export class NotificationDeliveryService
       });
       if (claimed.count !== 1) continue;
 
+      const attempt = createWorkerAttemptMetadata(delivery.sendAttempts + 1);
       const device = delivery.devicePushToken;
       if (
         !device ||
@@ -302,6 +366,23 @@ export class NotificationDeliveryService
           where: { id: delivery.id },
           data: { status: 'skipped', lockedUntil: null },
         });
+        const reason = !device
+          ? 'device_missing'
+          : !device.isActive
+            ? 'device_inactive'
+            : device.userId !== delivery.notificationOutbox.userId
+              ? 'device_reassigned'
+              : 'token_changed';
+        this.logger.log(
+          serializeCorrelationEvent({
+            event: CORRELATION_EVENT_NAMES.notificationDeliverySkipped,
+            ...correlationContext(delivery.notificationOutbox),
+            outboxEventId: delivery.notificationOutboxId,
+            deliveryRecordId: delivery.id,
+            ...attempt,
+            reason,
+          }),
+        );
         continue;
       }
 
@@ -317,9 +398,14 @@ export class NotificationDeliveryService
             lastError: 'invalid_notification_payload',
           },
         });
+        this.logDeliveryFailure(
+          delivery,
+          attempt,
+          'invalid_notification_payload',
+        );
         continue;
       }
-      batch.push({ delivery, payload: parsed.data });
+      batch.push({ delivery, payload: parsed.data, attempt });
     }
 
     for (let offset = 0; offset < batch.length; offset += PUSH_BATCH_SIZE) {
@@ -331,6 +417,7 @@ export class NotificationDeliveryService
     batch: {
       delivery: DeliveryWithRelations;
       payload: NotificationPayload;
+      attempt: WorkerAttemptMetadata;
     }[],
   ): Promise<void> {
     const messages: ExpoPushMessage[] = batch.map(({ delivery, payload }) => ({
@@ -345,34 +432,47 @@ export class NotificationDeliveryService
       },
     }));
 
+    const startedAt = Date.now();
+    for (const { delivery, attempt } of batch) {
+      this.logger.log(
+        serializeCorrelationEvent({
+          event: CORRELATION_EVENT_NAMES.notificationDeliveryStarted,
+          ...correlationContext(delivery.notificationOutbox),
+          outboxEventId: delivery.notificationOutboxId,
+          deliveryRecordId: delivery.id,
+          ...attempt,
+        }),
+      );
+    }
+
     let tickets;
     try {
       tickets = await this.expoPushClient.send(messages);
     } catch (error) {
-      const code = safeErrorCode(error);
-      for (const { delivery } of batch) {
+      const errorCode = safeErrorCode(error);
+      for (const { delivery, attempt } of batch) {
         if (isRetryableExpoHttpError(error)) {
-          await this.retrySend(delivery, code);
+          await this.retrySend(delivery, attempt, errorCode);
         } else {
           await this.prisma.notificationDelivery.update({
             where: { id: delivery.id },
             data: {
               status: 'failed',
-              sendAttempts: delivery.sendAttempts + 1,
+              sendAttempts: attempt.attemptNumber,
               lockedUntil: null,
-              lastError: code,
+              lastError: errorCode,
             },
           });
+          this.logDeliveryFailure(delivery, attempt, errorCode);
         }
       }
-      this.logger.error(`Expo push batch failed (${code}).`);
       return;
     }
 
-    for (const [index, { delivery }] of batch.entries()) {
+    for (const [index, { delivery, attempt }] of batch.entries()) {
       const ticket = tickets[index];
       if (!ticket) {
-        await this.retrySend(delivery, 'missing_expo_ticket');
+        await this.retrySend(delivery, attempt, 'invalid_expo_response');
         continue;
       }
       if (ticket.status === 'ok') {
@@ -381,53 +481,70 @@ export class NotificationDeliveryService
           data: {
             status: 'ticketed',
             ticketId: ticket.id,
-            sendAttempts: delivery.sendAttempts + 1,
+            sendAttempts: attempt.attemptNumber,
             receiptAttempts: 0,
             nextAttemptAt: new Date(Date.now() + RECEIPT_INITIAL_DELAY_MS),
             lockedUntil: null,
             lastError: null,
           },
         });
+        this.logger.log(
+          serializeCorrelationEvent({
+            event: CORRELATION_EVENT_NAMES.notificationDeliveryAccepted,
+            ...correlationContext(delivery.notificationOutbox),
+            outboxEventId: delivery.notificationOutboxId,
+            deliveryRecordId: delivery.id,
+            ...attempt,
+            durationMs: Date.now() - startedAt,
+          }),
+        );
         continue;
       }
 
-      const code = ticket.details?.error ?? 'expo_ticket_error';
-      if (code === 'DeviceNotRegistered') {
+      const errorCode = normalizeExpoErrorCode(
+        ticket.details?.error,
+        'expo_ticket_error',
+      );
+      if (errorCode === 'expo_device_not_registered') {
         await this.deactivateInvalidToken(delivery);
         await this.prisma.notificationDelivery.update({
           where: { id: delivery.id },
           data: {
             status: 'failed',
-            sendAttempts: delivery.sendAttempts + 1,
+            sendAttempts: attempt.attemptNumber,
             lockedUntil: null,
-            lastError: code,
+            lastError: errorCode,
           },
         });
-      } else if (code === 'MessageRateExceeded') {
-        await this.retrySend(delivery, code);
+        this.logDeliveryFailure(delivery, attempt, errorCode);
+      } else if (errorCode === 'expo_message_rate_exceeded') {
+        await this.retrySend(delivery, attempt, errorCode);
       } else {
         await this.prisma.notificationDelivery.update({
           where: { id: delivery.id },
           data: {
             status: 'failed',
-            sendAttempts: delivery.sendAttempts + 1,
+            sendAttempts: attempt.attemptNumber,
             lockedUntil: null,
-            lastError: code,
+            lastError: errorCode,
           },
         });
+        this.logDeliveryFailure(delivery, attempt, errorCode);
       }
     }
   }
 
   private async retrySend(
-    delivery: Pick<NotificationDelivery, 'id' | 'sendAttempts'>,
-    errorCode: string,
+    delivery: DeliveryWithRelations,
+    attempt: WorkerAttemptMetadata,
+    errorCode: NotificationErrorCode,
   ): Promise<void> {
-    const attempts = delivery.sendAttempts + 1;
+    const attempts = attempt.attemptNumber;
+    const failed = attempts >= MAX_SEND_ATTEMPTS;
     await this.prisma.notificationDelivery.update({
       where: { id: delivery.id },
       data: {
-        status: attempts >= MAX_SEND_ATTEMPTS ? 'failed' : 'pending',
+        status: failed ? 'failed' : 'pending',
         ticketId: null,
         sendAttempts: attempts,
         nextAttemptAt: new Date(Date.now() + retryDelay(attempts)),
@@ -435,6 +552,20 @@ export class NotificationDeliveryService
         lastError: errorCode,
       },
     });
+    if (failed) {
+      this.logDeliveryFailure(delivery, attempt, errorCode);
+      return;
+    }
+    this.logger.warn(
+      serializeCorrelationEvent({
+        event: CORRELATION_EVENT_NAMES.notificationDeliveryRetry,
+        ...correlationContext(delivery.notificationOutbox),
+        outboxEventId: delivery.notificationOutboxId,
+        deliveryRecordId: delivery.id,
+        ...attempt,
+        errorCode,
+      }),
+    );
   }
 
   private async processPendingReceipts(): Promise<void> {
@@ -448,8 +579,12 @@ export class NotificationDeliveryService
       },
       orderBy: { nextAttemptAt: 'asc' },
       take: PUSH_BATCH_SIZE,
+      include: { notificationOutbox: true },
     });
-    const batch: NotificationDelivery[] = [];
+    const batch: {
+      delivery: DeliveryWithOutbox;
+      attempt: WorkerAttemptMetadata;
+    }[] = [];
     for (const delivery of candidates) {
       const claimed = await this.prisma.notificationDelivery.updateMany({
         where: {
@@ -462,7 +597,10 @@ export class NotificationDeliveryService
         data: { lockedUntil: new Date(Date.now() + LOCK_LEASE_MS) },
       });
       if (claimed.count === 1 && delivery.ticketId) {
-        batch.push(delivery);
+        batch.push({
+          delivery,
+          attempt: createWorkerAttemptMetadata(delivery.receiptAttempts + 1),
+        });
       }
     }
     if (batch.length === 0) return;
@@ -470,24 +608,23 @@ export class NotificationDeliveryService
     let receipts;
     try {
       const ticketIds = batch
-        .map((delivery) => delivery.ticketId)
+        .map(({ delivery }) => delivery.ticketId)
         .filter((ticketId): ticketId is string => ticketId !== null);
       receipts = await this.expoPushClient.getReceipts(ticketIds);
     } catch (error) {
-      const code = safeErrorCode(error);
-      for (const delivery of batch) {
-        await this.retryReceipt(delivery, code);
+      const errorCode = safeErrorCode(error);
+      for (const { delivery, attempt } of batch) {
+        await this.retryReceipt(delivery, attempt, errorCode);
       }
-      this.logger.error(`Expo receipt batch failed (${code}).`);
       return;
     }
 
-    for (const delivery of batch) {
+    for (const { delivery, attempt } of batch) {
       const ticketId = delivery.ticketId;
       if (!ticketId) continue;
       const receipt = receipts[ticketId];
       if (!receipt) {
-        await this.retryReceipt(delivery, 'receipt_not_ready');
+        await this.retryReceipt(delivery, attempt, 'receipt_not_ready');
         continue;
       }
       if (receipt.status === 'ok') {
@@ -500,46 +637,62 @@ export class NotificationDeliveryService
             lastError: null,
           },
         });
+        this.logger.log(
+          serializeCorrelationEvent({
+            event: CORRELATION_EVENT_NAMES.notificationReceiptConfirmed,
+            ...correlationContext(delivery.notificationOutbox),
+            outboxEventId: delivery.notificationOutboxId,
+            deliveryRecordId: delivery.id,
+            ...attempt,
+          }),
+        );
         continue;
       }
 
-      const code = receipt.details?.error ?? 'expo_receipt_error';
-      if (code === 'DeviceNotRegistered') {
+      const errorCode = normalizeExpoErrorCode(
+        receipt.details?.error,
+        'expo_receipt_error',
+      );
+      if (errorCode === 'expo_device_not_registered') {
         await this.deactivateInvalidToken(delivery);
         await this.prisma.notificationDelivery.update({
           where: { id: delivery.id },
           data: {
             status: 'failed',
-            receiptAttempts: delivery.receiptAttempts + 1,
+            receiptAttempts: attempt.attemptNumber,
             lockedUntil: null,
-            lastError: code,
+            lastError: errorCode,
           },
         });
-      } else if (code === 'MessageRateExceeded') {
-        await this.retrySend(delivery, code);
+        this.logReceiptFailure(delivery, attempt, errorCode);
+      } else if (errorCode === 'expo_message_rate_exceeded') {
+        await this.retryReceipt(delivery, attempt, errorCode);
       } else {
         await this.prisma.notificationDelivery.update({
           where: { id: delivery.id },
           data: {
             status: 'failed',
-            receiptAttempts: delivery.receiptAttempts + 1,
+            receiptAttempts: attempt.attemptNumber,
             lockedUntil: null,
-            lastError: code,
+            lastError: errorCode,
           },
         });
+        this.logReceiptFailure(delivery, attempt, errorCode);
       }
     }
   }
 
   private async retryReceipt(
-    delivery: Pick<NotificationDelivery, 'id' | 'receiptAttempts'>,
-    errorCode: string,
+    delivery: DeliveryWithOutbox,
+    attempt: WorkerAttemptMetadata,
+    errorCode: NotificationErrorCode,
   ): Promise<void> {
-    const attempts = delivery.receiptAttempts + 1;
+    const attempts = attempt.attemptNumber;
+    const failed = attempts >= MAX_RECEIPT_ATTEMPTS;
     await this.prisma.notificationDelivery.update({
       where: { id: delivery.id },
       data: {
-        status: attempts >= MAX_RECEIPT_ATTEMPTS ? 'failed' : 'ticketed',
+        status: failed ? 'failed' : 'ticketed',
         receiptAttempts: attempts,
         nextAttemptAt: new Date(
           Date.now() + retryDelay(attempts, RECEIPT_INITIAL_DELAY_MS),
@@ -548,6 +701,60 @@ export class NotificationDeliveryService
         lastError: errorCode,
       },
     });
+    if (failed) {
+      this.logReceiptFailure(delivery, attempt, errorCode);
+      return;
+    }
+    this.logger.warn(
+      serializeCorrelationEvent({
+        event: CORRELATION_EVENT_NAMES.notificationReceiptRetry,
+        ...correlationContext(delivery.notificationOutbox),
+        outboxEventId: delivery.notificationOutboxId,
+        deliveryRecordId: delivery.id,
+        ...attempt,
+        errorCode,
+      }),
+    );
+  }
+
+  private logDeliveryFailure(
+    delivery: DeliveryWithCorrelation,
+    attempt: WorkerAttemptMetadata,
+    errorCode: NotificationErrorCode,
+  ): void {
+    const event = serializeCorrelationEvent({
+      event: CORRELATION_EVENT_NAMES.notificationDeliveryFailed,
+      ...correlationContext(delivery.notificationOutbox),
+      outboxEventId: delivery.notificationOutboxId,
+      deliveryRecordId: delivery.id,
+      ...attempt,
+      errorCode,
+    });
+    if (shouldLogFailureAsError(errorCode)) {
+      this.logger.error(event);
+    } else {
+      this.logger.warn(event);
+    }
+  }
+
+  private logReceiptFailure(
+    delivery: DeliveryWithOutbox,
+    attempt: WorkerAttemptMetadata,
+    errorCode: NotificationErrorCode,
+  ): void {
+    const event = serializeCorrelationEvent({
+      event: CORRELATION_EVENT_NAMES.notificationReceiptFailed,
+      ...correlationContext(delivery.notificationOutbox),
+      outboxEventId: delivery.notificationOutboxId,
+      deliveryRecordId: delivery.id,
+      ...attempt,
+      errorCode,
+    });
+    if (shouldLogFailureAsError(errorCode)) {
+      this.logger.error(event);
+    } else {
+      this.logger.warn(event);
+    }
   }
 
   private async deactivateInvalidToken(delivery: {

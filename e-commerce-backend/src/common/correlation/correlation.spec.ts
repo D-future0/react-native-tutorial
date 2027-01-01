@@ -85,7 +85,7 @@ describe('correlation metadata', () => {
       serializeCorrelationEvent({
         event: CORRELATION_EVENT_NAMES.notificationDeliveryAccepted,
         correlationId: 'corr-001',
-        requestId: 'req-002',
+        originRequestId: 'req-origin',
         outboxEventId: 'evt-456',
         deliveryRecordId: 'del-789',
         attemptId: 'attempt-002',
@@ -95,12 +95,97 @@ describe('correlation metadata', () => {
     ).toEqual({
       event: 'notification.delivery.accepted',
       correlationId: 'corr-001',
-      requestId: 'req-002',
+      originRequestId: 'req-origin',
       outboxEventId: 'evt-456',
       deliveryRecordId: 'del-789',
       attemptId: 'attempt-002',
       attemptNumber: 2,
       durationMs: 145,
+    });
+  });
+
+  it('serializes delivery and receipt worker events without request IDs or unknown fields', () => {
+    const attempt = {
+      correlationId: 'corr-001',
+      originRequestId: 'req-origin',
+      outboxEventId: 'evt-456',
+      deliveryRecordId: 'del-789',
+      attemptId: 'attempt-003',
+      attemptNumber: 3,
+    };
+    const events: CorrelationEvent[] = [
+      {
+        event: CORRELATION_EVENT_NAMES.notificationDeliveryStarted,
+        ...attempt,
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationDeliveryFailed,
+        ...attempt,
+        errorCode: 'expo_device_not_registered',
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationDeliverySkipped,
+        ...attempt,
+        reason: 'device_reassigned',
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationReceiptConfirmed,
+        ...attempt,
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationReceiptRetry,
+        ...attempt,
+        errorCode: 'receipt_not_ready',
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationReceiptFailed,
+        ...attempt,
+        errorCode: 'expo_receipt_error',
+      },
+      {
+        event: CORRELATION_EVENT_NAMES.notificationOutboxFanoutFailed,
+        correlationId: 'corr-001',
+        originRequestId: 'req-origin',
+        outboxEventId: 'evt-456',
+        errorCode: 'notification_delivery_error',
+      },
+    ];
+
+    for (const event of events) {
+      const unsafeEvent = {
+        ...event,
+        requestId: 'not-a-worker-request-id',
+        expoPushToken: 'synthetic-push-token',
+        password: 'synthetic-password',
+        notificationBody: 'synthetic-private-message',
+      } as CorrelationEvent;
+      const serialized = serializeCorrelationEvent(unsafeEvent);
+
+      expect(serialized.event).toBe(event.event);
+      expect(serialized).not.toHaveProperty('requestId');
+      expect(serialized).not.toHaveProperty('expoPushToken');
+      expect(serialized).not.toHaveProperty('password');
+      expect(serialized).not.toHaveProperty('notificationBody');
+    }
+  });
+
+  it('does not fabricate correlation metadata for legacy worker events', () => {
+    expect(
+      serializeCorrelationEvent({
+        event: CORRELATION_EVENT_NAMES.notificationDeliverySkipped,
+        outboxEventId: 'legacy-event',
+        deliveryRecordId: 'legacy-delivery',
+        attemptId: 'attempt-legacy',
+        attemptNumber: 1,
+        reason: 'device_missing',
+      }),
+    ).toEqual({
+      event: 'notification.delivery.skipped',
+      outboxEventId: 'legacy-event',
+      deliveryRecordId: 'legacy-delivery',
+      attemptId: 'attempt-legacy',
+      attemptNumber: 1,
+      reason: 'device_missing',
     });
   });
 
