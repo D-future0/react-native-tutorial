@@ -59,6 +59,7 @@ class CapturedLogStream extends Writable {
 
 let abortStarted: ReturnType<typeof createDeferred>;
 let finishAbortedRequest: ReturnType<typeof createDeferred>;
+let serverResponseClosed: ReturnType<typeof createDeferred<boolean>>;
 
 @Controller()
 class LoggingTestController {
@@ -95,6 +96,9 @@ class LoggingTestController {
 
   @Get('abort')
   async abort(@Res() response: Response): Promise<void> {
+    response.once('close', () => {
+      serverResponseClosed.resolve(!response.writableFinished);
+    });
     abortStarted.resolve();
     await finishAbortedRequest.promise;
     if (!response.destroyed) {
@@ -114,6 +118,7 @@ describe('Pino HTTP log pipeline', () => {
   beforeAll(async () => {
     abortStarted = createDeferred();
     finishAbortedRequest = createDeferred();
+    serverResponseClosed = createDeferred();
     logStream = new CapturedLogStream();
     healthService.checkReadiness.mockResolvedValue({
       status: 'ok',
@@ -149,6 +154,7 @@ describe('Pino HTTP log pipeline', () => {
     });
     abortStarted = createDeferred();
     finishAbortedRequest = createDeferred();
+    serverResponseClosed = createDeferred();
   });
 
   afterAll(async () => {
@@ -308,17 +314,18 @@ describe('Pino HTTP log pipeline', () => {
 
     await abortStarted.promise;
     requestHandle.destroy();
+    await expect(serverResponseClosed.promise).resolves.toBe(true);
     finishAbortedRequest.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setImmediate(resolve));
 
     const abortRecords = logStream
       .records()
       .filter(
         (record) =>
-          (record.msg === 'HTTP request completed' ||
-            record.msg === 'HTTP request failed') &&
+          record.msg === 'HTTP request aborted' &&
           record.routeTemplate === '/abort',
       );
     expect(abortRecords).toHaveLength(1);
+    expect(abortRecords[0]).toMatchObject({ outcome: 'aborted' });
   });
 });

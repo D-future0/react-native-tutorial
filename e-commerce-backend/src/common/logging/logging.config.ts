@@ -60,13 +60,16 @@ export function classifyHttpLogLevel(
 
 export function serializeRequestCompletion(
   request: RequestLogData,
-  response: Parameters<typeof serializeResponse>[0],
+  response: Parameters<typeof serializeResponse>[0] & {
+    writableFinished?: boolean;
+  },
   completion: { responseTime?: number },
 ) {
   return {
     ...serializeRequest(request),
     routeTemplate: getRouteTemplate(request),
     ...serializeResponse(response, completion.responseTime),
+    outcome: response.writableFinished === false ? 'aborted' : 'completed',
   };
 }
 
@@ -141,8 +144,14 @@ export function createLoggingConfig(
     ) => ({
       ...serializeRequestCompletion(request, response, completion),
     }),
-    customSuccessMessage: () => 'HTTP request completed',
-    customErrorMessage: () => 'HTTP request failed',
+    customSuccessMessage: (_request: RequestWithId, response: Response) =>
+      response.writableFinished
+        ? 'HTTP request completed'
+        : 'HTTP request aborted',
+    customErrorMessage: (_request: RequestWithId, response: Response) =>
+      response.writableFinished
+        ? 'HTTP request failed'
+        : 'HTTP request aborted',
   };
   const pinoHttp: Params<RequestWithId, Response>['pinoHttp'] = destination
     ? [httpOptions, destination]

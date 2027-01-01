@@ -51,7 +51,7 @@ describe('safe logging metadata', () => {
           url: '/orders/customer-email@example.com?token=secret',
           route: { path: '/orders/:id' },
         },
-        { statusCode: 200 },
+        { statusCode: 200, writableFinished: true },
         { responseTime: 12.5 },
       ),
     ).toEqual({
@@ -60,6 +60,7 @@ describe('safe logging metadata', () => {
       routeTemplate: '/orders/:id',
       statusCode: 200,
       responseTime: 12.5,
+      outcome: 'completed',
     });
   });
 
