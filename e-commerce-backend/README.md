@@ -375,6 +375,12 @@ Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it ta
 
 The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
 
+### HTTP request metric coverage
+
+Shoppi's HTTP request metrics count requests that reach the metrics middleware, including unmatched routes and requests rejected by guards. `/metrics` and the health endpoints are excluded regardless of status; matching ignores query strings, trailing slashes, and letter case, consistent with the default Express routing configuration.
+
+Requests handled before Nest module middleware are not included. In particular, CORS preflight requests short-circuited by `enableCors()` and malformed JSON rejected by Nest's default body parser are excluded. Treat these metrics as requests reaching application middleware, not all requests arriving at the network edge.
+
 ## Resources
 
 Check out a few resources that may come in handy when working with NestJS:

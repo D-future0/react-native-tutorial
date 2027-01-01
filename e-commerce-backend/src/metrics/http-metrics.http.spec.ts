@@ -4,6 +4,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Query,
   ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
@@ -28,8 +29,12 @@ function createDeferred() {
   return { promise, resolve };
 }
 
-let pendingStarted = createDeferred();
-let releasePending = createDeferred();
+type PendingRequestGate = {
+  started: ReturnType<typeof createDeferred>;
+  release: ReturnType<typeof createDeferred>;
+};
+
+let pendingRequests = new Map<string, PendingRequestGate>();
 
 class UnauthorizedTestGuard {
   canActivate(): boolean {
@@ -43,9 +48,21 @@ class ForbiddenTestGuard {
   }
 }
 
-function resetPendingRequest(): void {
-  pendingStarted = createDeferred();
-  releasePending = createDeferred();
+function configurePendingRequests(...slots: string[]): void {
+  pendingRequests = new Map(
+    slots.map((slot) => [
+      slot,
+      { started: createDeferred(), release: createDeferred() },
+    ]),
+  );
+}
+
+function getInFlightCount(metrics: string): number {
+  const gauge = metrics
+    .split('\n')
+    .find((line) => line.startsWith('shoppi_http_requests_in_flight{'));
+  if (!gauge) throw new Error('In-flight HTTP gauge is missing.');
+  return Number(gauge.split(' ').at(-1));
 }
 
 @Controller()
@@ -73,9 +90,11 @@ class HttpMetricsTestController {
   }
 
   @Get('pending')
-  async pending(): Promise<{ ok: true }> {
-    pendingStarted.resolve();
-    await releasePending.promise;
+  async pending(@Query('slot') slot: string): Promise<{ ok: true }> {
+    const gate = pendingRequests.get(slot);
+    if (!gate) throw new Error('No pending request gate configured.');
+    gate.started.resolve();
+    await gate.release.promise;
     return { ok: true };
   }
 
@@ -167,13 +186,19 @@ describe('HTTP metrics integration', () => {
 
     app = module.createNestApplication();
     app.useLogger(app.get(Logger));
+    app.enableCors({
+      origin: ['https://shoppi.example'],
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Accept', 'Authorization', 'Content-Type'],
+      exposedHeaders: ['X-Request-ID'],
+    });
     await app.init();
     await app.listen(0, '127.0.0.1');
     metrics = app.get(MetricsService);
   }, 30_000);
 
   afterAll(async () => {
-    releasePending.resolve();
+    for (const gate of pendingRequests.values()) gate.release.resolve();
     await app.close();
   });
 
@@ -235,59 +260,87 @@ describe('HTTP metrics integration', () => {
     expect(output).not.toContain('private-query-value');
     expect(output).not.toContain('random-private-value');
 
+    const infrastructureBaseline = findMetricLines(await metrics.getMetrics());
+
     for (const path of [
       '/health',
       '/health/live',
       '/health/liveness',
       '/health/readiness',
+      '/health/live/',
+      '/health/live?probe=true',
+      '/HEALTH/LIVE',
     ]) {
       await request(app.getHttpServer()).get(path).expect(200);
     }
     await request(app.getHttpServer()).get('/health/ready').expect(503);
 
-    const beforeMetricsScrape = findMetricLines(await metrics.getMetrics());
     await request(app.getHttpServer()).get('/metrics').expect(401);
-    expect(findMetricLines(await metrics.getMetrics())).toEqual(
-      beforeMetricsScrape,
-    );
+    await request(app.getHttpServer())
+      .get('/metrics/')
+      .set('Authorization', `Bearer ${metricsToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/METRICS')
+      .set('Authorization', `Bearer ${metricsToken}`)
+      .expect(200);
     await request(app.getHttpServer())
       .get('/metrics')
       .set('Authorization', `Bearer ${metricsToken}`)
       .expect(200);
-    output = await metrics.getMetrics();
-    expect(findMetricLines(output)).toEqual(beforeMetricsScrape);
+
+    await request(app.getHttpServer())
+      .options('/products/product-id')
+      .set('Origin', 'https://shoppi.example')
+      .set('Access-Control-Request-Method', 'GET')
+      .expect(204);
+    await request(app.getHttpServer())
+      .post('/products/product-id')
+      .set('Content-Type', 'application/json')
+      .send('{')
+      .expect(400);
+
+    expect(findMetricLines(await metrics.getMetrics())).toEqual(
+      infrastructureBaseline,
+    );
   });
 
   it('tracks concurrent requests and decrements the gauge after completion', async () => {
-    resetPendingRequest();
-    const pendingResponse = request(app.getHttpServer())
-      .get('/pending')
-      .then((response) => response);
+    configurePendingRequests('one', 'two', 'three');
+    const responses: Array<Promise<request.Response>> = [];
 
-    await pendingStarted.promise;
-    expect(await metrics.getMetrics()).toContain(
-      'shoppi_http_requests_in_flight{service="shoppi-api"} 1',
-    );
+    for (const [index, slot] of ['one', 'two', 'three'].entries()) {
+      responses.push(
+        request(app.getHttpServer())
+          .get(`/pending?slot=${slot}`)
+          .then((response) => response),
+      );
+      await pendingRequests.get(slot)!.started.promise;
+      expect(getInFlightCount(await metrics.getMetrics())).toBe(index + 1);
+    }
 
-    releasePending.resolve();
-    expect((await pendingResponse).status).toBe(200);
-    expect(await metrics.getMetrics()).toContain(
-      'shoppi_http_requests_in_flight{service="shoppi-api"} 0',
-    );
+    for (const [index, slot] of ['one', 'two', 'three'].entries()) {
+      pendingRequests.get(slot)!.release.resolve();
+      expect((await responses[index]).status).toBe(200);
+      const remaining = 2 - index;
+      const count = getInFlightCount(await metrics.getMetrics());
+      expect(count).toBe(remaining);
+      expect(count).toBeGreaterThanOrEqual(0);
+    }
   });
 
   it('records a client abort before headers as aborted with unknown status', async () => {
-    resetPendingRequest();
+    configurePendingRequests('abort');
     const address = app.getHttpServer().address() as AddressInfo;
     const clientRequest = httpGet({
       hostname: '127.0.0.1',
       port: address.port,
-      path: '/pending',
+      path: '/pending?slot=abort',
     });
     clientRequest.on('error', () => {});
 
     try {
-      await pendingStarted.promise;
+      await pendingRequests.get('abort')!.started.promise;
       clientRequest.destroy();
 
       const output = await waitForMetric(metrics, (current) =>
@@ -310,7 +363,7 @@ describe('HTTP metrics integration', () => {
         'shoppi_http_requests_in_flight{service="shoppi-api"} 0',
       );
     } finally {
-      releasePending.resolve();
+      pendingRequests.get('abort')!.release.resolve();
     }
   });
 });

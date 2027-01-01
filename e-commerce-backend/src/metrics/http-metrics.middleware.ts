@@ -68,7 +68,9 @@ export class HttpMetricsMiddleware implements NestMiddleware {
   constructor(private readonly metrics: MetricsService) {}
 
   use(request: Request, response: Response, next: NextFunction): void {
-    if (EXCLUDED_PATHS.has(request.path.replace(/\/+$/, '') || '/')) {
+    const normalizedPath =
+      request.path.toLowerCase().replace(/\/+$/, '') || '/';
+    if (EXCLUDED_PATHS.has(normalizedPath)) {
       next();
       return;
     }
